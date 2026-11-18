@@ -7,33 +7,67 @@ on:
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: 'Run ID of a "Build Ubuntu Linux" run whose mobius-ubuntu-x64 artifact to test'
-        required: true
+        description: 'Run ID of a "Build Ubuntu Linux" run whose mobius-ubuntu artifact to test (leave empty to install via install-linux.sh)'
+        required: false
+        default: ''
+        type: string
+      release_tag:
+        description: 'Release tag to install via scripts/install-linux.sh when build_run_id is empty (e.g. latest)'
+        required: false
+        default: 'latest'
         type: string
 
 jobs:
+  installer-test:
+    name: Installer behavior test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Mobius repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/install-linux.sh
+            scripts/test-install-linux.sh
+          sparse-checkout-cone-mode: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - name: Run install-linux behavioral tests
+        run: bash scripts/test-install-linux.sh
+
   smoke:
-    name: Smoke test (${{ matrix.os }})
+    name: Smoke test (${{ matrix.os }} / ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-22.04]
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+          - os: ubuntu-22.04
+            arch: x64
+          - os: ubuntu-24.04-arm
+            arch: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
       actions: read
       contents: read
     steps:
-      - name: Checkout (smoke script only)
+      - name: Checkout (smoke & installer scripts)
         uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/smoke-test-linux.mjs
+          sparse-checkout: |
+            scripts/smoke-test-linux.mjs
+            scripts/install-linux.sh
           sparse-checkout-cone-mode: false
 
       - name: Download build artifact
+        if: inputs.build_run_id != ''
         uses: actions/download-artifact@v4
         with:
-          name: mobius-ubuntu-x64
+          name: mobius-ubuntu-${{ matrix.arch }}
           path: dist
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -47,9 +81,13 @@ jobs:
             libxkbfile1 libsecret-1-0 libxss1 libxshmfence1 libdrm2 dbus-x11
           cat /etc/os-release | head -2
 
-      - name: Install the .deb (verifies package metadata/deps on this release)
+      - name: Install the .deb (artifact or install-linux.sh)
         run: |
-          sudo apt-get install -y ./dist/mobius_*_amd64.deb
+          if [ -n "${{ inputs.build_run_id }}" ]; then
+            sudo apt-get install -y ./dist/mobius_*.deb
+          else
+            bash scripts/install-linux.sh --force
+          fi
           dpkg -s mobius | head -5
           test -x /usr/share/mobius/mobius
 

@@ -108,6 +108,7 @@ echo -e "Version:     ${GREEN}$VERSION${NC}"
 echo -e "Arch:        ${GREEN}$ARCH${NC} ($MAC_ARCH_LABEL)"
 
 # =========================================================================
+node "$ROOT/scripts/stage-ecc.mjs" "$APP_PATH/Contents"
 node "$ROOT/scripts/stage-superagent.mjs" "$APP_PATH/Contents"
 
 # Step 1.5: Fix Permissions & Apply Ad-hoc Code Signature for macOS

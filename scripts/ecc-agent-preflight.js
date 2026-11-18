@@ -23,8 +23,9 @@ function resolveEccRoot(startDir) {
 		candidates.push(path.join(startDir, 'resources', 'mobius-ecc'));
 		candidates.push(path.join(startDir, 'ECC'));
 	}
-	// Packaged app: scripts/ -> sibling resources/mobius-ecc
+	// Packaged app: scripts/ -> sibling resources/mobius-ecc (or Resources/mobius-ecc on macOS)
 	candidates.push(path.join(__dirname, '..', 'resources', 'mobius-ecc'));
+	candidates.push(path.join(__dirname, '..', 'Resources', 'mobius-ecc'));
 	// Packaged app: inside resources/mobius-ecc/scripts -> parent resources/mobius-ecc
 	candidates.push(path.join(__dirname, '..'));
 	// Monorepo checkout: scripts/ -> sibling ECC
@@ -45,6 +46,43 @@ function resolveEccRoot(startDir) {
 		}
 	}
 	return undefined;
+}
+
+const CJK_CONSULT_GLOSSARY = [
+	[/测试|单测|单元测试|集成测试|联调|回归|验收|验证|可用|跑通|试运行|全功能|所有功能/, 'test testing verification e2e qa'],
+	[/修复|修\s*bug|调试|排查|诊断|故障|报错|错误|失败|崩溃|异常/, 'debug fix error troubleshooting'],
+	[/更新|升级|安装|部署|发布|构建|打包|容器|镜像|脚本/, 'deployment build devops'],
+	[/前端|页面|界面|组件|样式|布局|视觉|交互|设计|网页/, 'frontend ui design layout react'],
+	[/后端|接口|服务端|微服务|路由|鉴权|权限/, 'backend api routing auth'],
+	[/数据库|迁移|索引|慢查询|表结构/, 'database sql migration postgres'],
+	[/安全|审计|漏洞|扫描|加密|防护/, 'security audit review scan'],
+	[/重构|清理|优化|性能|加速|延迟|卡顿/, 'refactor cleanup performance'],
+	[/审查|评审|检视/, 'code review'],
+	[/架构|方案|规划|计划|设计稿/, 'architecture plan design'],
+	[/文档|说明|注释|手册|指南/, 'documentation docs'],
+	[/记忆|上下文|技能|自动路由/, 'memory context skill routing'],
+	[/人工智能|大模型|智能体|工作流/, 'agent workflow harness'],
+];
+
+function expandQueryForConsult(prompt, projectType) {
+	const extras = [];
+	for (const [pattern, keywords] of CJK_CONSULT_GLOSSARY) {
+		if (pattern.test(prompt)) {
+			extras.push(keywords);
+		}
+	}
+	let expanded = extras.length > 0 ? `${prompt} ${extras.join(' ')}` : prompt;
+	// ECC consult.js throws when query contains no ASCII [a-z0-9] tokens;
+	// fall back to detected project primary language if a CJK prompt matched no glossary rule.
+	if (!/[a-z0-9]{2,}/i.test(expanded)) {
+		const primary = projectType && projectType.primary && projectType.primary !== 'unknown'
+			? projectType.primary
+			: '';
+		if (primary) {
+			expanded = `${expanded} ${primary}`.trim();
+		}
+	}
+	return expanded.trim();
 }
 
 function runPreflight(options = {}) {
@@ -77,23 +115,37 @@ function runPreflight(options = {}) {
 	const matchedSkills = [];
 	const matchedAgents = [];
 
-	if (prompt) {
+	const consultQuery = prompt ? expandQueryForConsult(prompt, projectType) : '';
+	if (consultQuery && /[a-z0-9]/i.test(consultQuery)) {
 		try {
 			const { buildConsultation } = require(path.join(eccRoot, 'scripts', 'consult.js'));
 			consultResult = buildConsultation({
-				query: prompt,
+				query: consultQuery,
 				target: 'antigravity',
-				limit: 5,
+				limit: 15,
 			});
 
+			const skillMatches = [];
+			const capabilityMatches = [];
 			for (const match of consultResult.matches || []) {
-				if (match.family === 'skill' || match.family === 'capability') {
-					const cleanName = match.componentId.replace(/^(skill|capability):/, '');
-					matchedSkills.push(cleanName);
+				if (match.family === 'skill') {
+					skillMatches.push(match.componentId.replace(/^skill:/, ''));
+				} else if (match.family === 'capability') {
+					capabilityMatches.push(match.componentId.replace(/^capability:/, ''));
 				} else if (match.family === 'agent') {
-					const cleanName = match.componentId.replace(/^agent:/, '');
-					matchedAgents.push(cleanName);
+					matchedAgents.push(match.componentId.replace(/^agent:/, ''));
 				}
+			}
+			for (const name of [...skillMatches, ...capabilityMatches]) {
+				if (matchedSkills.length >= 5) {
+					break;
+				}
+				if (!matchedSkills.includes(name)) {
+					matchedSkills.push(name);
+				}
+			}
+			if (matchedAgents.length > 3) {
+				matchedAgents.length = 3;
 			}
 		} catch (err) {
 			// Non-fatal fallback
@@ -200,4 +252,5 @@ if (require.main === module) {
 module.exports = {
 	resolveEccRoot,
 	runPreflight,
+	expandQueryForConsult,
 };

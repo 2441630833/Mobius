@@ -9,6 +9,7 @@
 //   4. the model is offered search_web and no <web-search-disabled> hint is injected
 //   5. a search_web call is executed (not rejected as "disabled by the user"/"no network")
 //   6. Web Search chip renders "On"; Off really stops search_web; On restores it; both persist
+//   7. Staged ECC payload exists and automatic routing suggests skills for Chinese coding prompts
 import { chromium } from 'playwright-core';
 import { spawn } from 'child_process';
 import http from 'http'; import fs from 'fs'; import os from 'os'; import path from 'path';
@@ -59,6 +60,11 @@ const check = (name, ok, detail = '') => {
   if (process.env.GITHUB_ACTIONS) console.log(`::${ok ? 'notice' : 'error'} title=smoke::${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + String(detail).replace(/[\r\n]+/g, ' ').slice(0, 900) : ''}`);
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// 0. Check staged ECC payload next to the packaged binary
+const appDir = path.dirname(exe);
+const eccRoot = path.join(appDir, 'resources', 'mobius-ecc');
+check('staged ECC payload exists', fs.existsSync(path.join(eccRoot, 'package.json')) && fs.existsSync(path.join(eccRoot, 'scripts', 'ecc-agent-preflight.js')), eccRoot);
 
 const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'mobius-ud-'));
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'mobius-ws-'));
@@ -151,6 +157,23 @@ if (chipFound) {
   const s2 = await state();
   check('chip click -> On again (persisted)', /On/.test(s2.text) && readSetting() === true, `${s2.text} / setting=${JSON.stringify(readSetting())}`);
   await agents.screenshot({ path: path.join(OUT, '3-chip.png') });
+}
+
+// --- Automatic skill routing for Chinese coding/verification prompt ---
+{
+  const beforeRoute = readReqs().length;
+  await agents.click('.interactive-input-editor').catch(() => {});
+  await agents.keyboard.type('帮我重构代码并测试所有功能无误可用');
+  await agents.keyboard.press('Enter');
+  for (let i = 0; i < 60 && readReqs().length <= beforeRoute; i++) await sleep(1000);
+  await sleep(3000);
+  const routeReqs = readReqs().slice(beforeRoute);
+  const bodyText = await agents.evaluate(() => document.body.innerText).catch(() => '');
+  const hasRoutingLine = /Automatic routing — suggested skills:\s*([^\n;]+)/.exec(bodyText);
+  const routedOk = !!hasRoutingLine && !/^none$/i.test(hasRoutingLine[1].trim());
+  check('auto-routing suggests skills for Chinese prompt (not none)', routedOk, hasRoutingLine ? hasRoutingLine[0] : 'routing line not found');
+  check('skills catalog or reference sent to model', routeReqs.some(r => /<skills>|<skill-reference/.test(JSON.stringify(r))), `${routeReqs.length} request(s)`);
+  await agents.screenshot({ path: path.join(OUT, '4-routing.png') });
 }
 
 const fatal = errors.filter(e => !/ResizeObserver|Canceled|Found unexpected null/.test(e));
