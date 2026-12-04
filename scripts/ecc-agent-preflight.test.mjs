@@ -43,6 +43,32 @@ test('runPreflight handles pure-Chinese prompts without crashing', () => {
 	assert.ok(result.matchedSkills.length > 0, `expected matchedSkills, got ${JSON.stringify(result)}`);
 });
 
+test('runPreflight enforces language/domain gating so irrelevant specialists never leak', () => {
+	const tsResult = runPreflight({
+		prompt: '帮我重构这个TypeScript组件并写单元测试',
+		cwd: repoRoot,
+	});
+	assert.equal(tsResult.ok, true);
+	assert.ok(!tsResult.matchedAgents.includes('fsharp-reviewer'), `unexpected fsharp-reviewer in ${JSON.stringify(tsResult.matchedAgents)}`);
+	assert.ok(!tsResult.matchedSkills.some(s => /^(?:flutter|csharp|quarkus)-/.test(s)), `unexpected gated skill in ${JSON.stringify(tsResult.matchedSkills)}`);
+
+	const secResult = runPreflight({
+		prompt: 'review my auth code for security vulnerabilities',
+		cwd: repoRoot,
+	});
+	assert.equal(secResult.ok, true);
+	assert.ok(secResult.matchedAgents.includes('security-reviewer'), `expected security-reviewer, got ${JSON.stringify(secResult.matchedAgents)}`);
+	assert.ok(secResult.matchedSkills.includes('security-review'), `expected security-review, got ${JSON.stringify(secResult.matchedSkills)}`);
+	assert.ok(!secResult.matchedSkills.includes('flutter-dart-code-review'));
+
+	const dbResult = runPreflight({
+		prompt: '优化PostgreSQL慢查询和数据库索引',
+		cwd: repoRoot,
+	});
+	assert.equal(dbResult.ok, true);
+	assert.ok(dbResult.matchedAgents.includes('database-reviewer'), `expected database-reviewer, got ${JSON.stringify(dbResult.matchedAgents)}`);
+});
+
 test('stage-ecc.mjs stages ECC payload and preflight scripts cleanly', () => {
 	const tmpTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'mobius-stage-ecc-'));
 	try {

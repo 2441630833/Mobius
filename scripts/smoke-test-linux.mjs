@@ -169,10 +169,10 @@ if (chipFound) {
   await sleep(3000);
   const routeReqs = readReqs().slice(beforeRoute);
   const bodyText = await agents.evaluate(() => document.body.innerText).catch(() => '');
-  const hasRoutingLine = /Automatic routing — suggested skills:\s*([^\n;]+)/.exec(bodyText);
-  const routedOk = !!hasRoutingLine && !/^none$/i.test(hasRoutingLine[1].trim());
-  check('auto-routing suggests skills for Chinese prompt (not none)', routedOk, hasRoutingLine ? hasRoutingLine[0] : 'routing line not found');
-  check('skills catalog or reference sent to model', routeReqs.some(r => /<skills>|<skill-reference/.test(JSON.stringify(r))), `${routeReqs.length} request(s)`);
+  const hasRoutingCard = /(?:Skills Activated|Suggested Skills|Automatic routing — suggested skills):\s*([^\n;]+)/.exec(bodyText);
+  const routedOk = !!hasRoutingCard && !/^none$/i.test(hasRoutingCard[1].trim());
+  check('auto-routing displays activated/suggested skills for Chinese prompt', routedOk, hasRoutingCard ? hasRoutingCard[0] : 'routing card not found');
+  check('auto-routed skills or agent context sent to model', routeReqs.some(r => /<skill-context|<active-agent|<skills>|<skill-reference/.test(JSON.stringify(r))), `${routeReqs.length} request(s)`);
   await agents.screenshot({ path: path.join(OUT, '4-routing.png') });
 }
 
