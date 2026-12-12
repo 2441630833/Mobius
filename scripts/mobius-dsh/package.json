@@ -1,0 +1,20 @@
+{
+  "name": "mobius-dsh",
+  "publisher": "mobius",
+  "version": "1.0.0",
+  "private": true,
+  "displayName": "Mobius DeepSeek Tools",
+  "engines": { "vscode": "^1.110.0" },
+  "main": "./extension.cjs",
+  "activationEvents": ["onCommand:mobius.dsh.call", "onCommand:mobius.dsh.list"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-tool-fs-search": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subprocess-local": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+    "@modelcontextprotocol/sdk": "1.29.0"
+  }
+}

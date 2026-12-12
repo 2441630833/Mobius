@@ -209,7 +209,7 @@ if ($env:SKIP_ECC_STAGE -ne "1") {
 }
 
 Invoke-Step "Stage Super Agent background runtime" {
-    & node "$Root\scripts\stage-superagent.mjs" (Join-Path $Root "VSCode-win32-$Arch")
+    & node "$Root\scripts\stage-superagent.mjs" (Join-Path $Root "VSCode-win32-$Arch") $Arch
     if ($LASTEXITCODE -ne 0) { throw "Super Agent payload staging failed" }
 }
 

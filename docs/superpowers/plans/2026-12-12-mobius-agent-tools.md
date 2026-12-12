@@ -28,6 +28,10 @@ Set `mobius.agentHarness.sourceRoot` in machine settings to a Mobius or Mobius-v
 
 Both harnesses can locate an explicit or detected checkout, find the correct source repositories on installed clients, create a named helper without overwriting files, and use it via existing terminal tools.
 
+## Implementation update
+
+See [Model-led agent execution](2026-12-12-model-led-agent.md) for the implemented Cordis search bridge, tool discovery and optional terminal self-test. The investigation below describes the original baseline.
+
 ## Plugin investigation
 
 The pinned todo plugin registers through `ctx.tools.register` and also needs session services. Mobius currently calls `loadAgentToolSuperset` and its own execution callback. Selecting DeepSeek changes the loop but does not load the plugin manager. The background Super Agent imports a separate prototype engine. The desktop build checks out that prototype independently of the full DeepSeek tree.

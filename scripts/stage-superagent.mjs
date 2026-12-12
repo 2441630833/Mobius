@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const destination = process.argv[2];
 if (!destination) { throw new Error('Usage: node scripts/stage-superagent.mjs <client-root>'); }
@@ -24,3 +24,23 @@ fs.mkdirSync(path.join(target, 'dsh-superagent-prototype/src'), { recursive: tru
 fs.cpSync(path.join(upstream, 'src/core'), path.join(target, 'dsh-superagent-prototype/src/core'), { recursive: true });
 fs.copyFileSync(path.join(upstream, 'LICENSE'), path.join(target, 'dsh-superagent-prototype/LICENSE'));
 console.log(`Super Agent runtime staged in ${target}`);
+
+// The extension host owns one Cordis subprocess per active chat request.
+const resources = process.platform === 'darwin' ? 'Resources' : 'resources';
+const extension = path.join(target, resources, 'app', 'extensions', 'mobius-dsh');
+const cpu = process.argv[3] ?? process.arch;
+if (!['arm64', 'x64', 'arm'].includes(cpu)) { throw new Error('Unsupported DeepSeek tools target architecture'); }
+fs.mkdirSync(extension, { recursive: true });
+for (const file of ['extension.cjs', 'server.mjs', 'package.json', 'package-lock.json']) {
+	fs.copyFileSync(path.join(root, 'scripts/mobius-dsh', file), path.join(extension, file));
+}
+const npmArgs = [
+	'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--cpu=' + cpu,
+];
+const options = { cwd: extension, stdio: 'inherit' };
+if (process.platform === 'win32') {
+	// npm.cmd requires cmd.exe. All arguments are constants or validated above.
+	execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm.cmd', ...npmArgs], options);
+} else {
+	execFileSync('npm', npmArgs, options);
+}
