@@ -82,7 +82,7 @@ function Invoke-RestMethod {
         assets = $assets
     }
 }
-function Invoke-WebRequest {
+function Receive-MobiusFile {
     param($Uri, $OutFile, [switch]$UseBasicParsing)
     Write-TestEvent 'Download' @{ Path = $OutFile; Uri = $Uri }
     if ($Uri -like '*Mobius-Patch.zip') {
@@ -187,6 +187,7 @@ function Start-Process {
 try {
     # Decode HTTP bytes without stripping a BOM, matching irm | iex.
     $source = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($InstallerPath))
+    $source = $source.Replace("function Receive-MobiusFile {", "function Unused-Transport {")
     if ($Scenario -eq 'KeepOpen') { & ([scriptblock]::Create($source)) -KeepOpen }
     else { Invoke-Expression $source }
 } catch {
@@ -296,7 +297,36 @@ try {
         Assert-Test (@(Get-ChildItem -LiteralPath (Join-Path $sandbox 'Temp') -Filter 'MobiusSetup-*.exe').Count -eq 0) "$case left a downloaded installer"
         Write-Host "PASS $case" -ForegroundColor Green
     }
-    Write-Host "All $($cases.Count) installer scenarios passed on PowerShell $($PSVersionTable.PSVersion)." -ForegroundColor Green
+    # Load only the download helpers. No real network requests or setup processes.
+    $source = Get-Content -LiteralPath $installerPath -Raw -Encoding UTF8
+    $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+    foreach ($fn in $ast.FindAll({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -in @('Save-MobiusAsset', 'Get-FastFileSha256')
+    }, $false)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+    $repo = '2441630833/Mobius'
+    $url = "https://github.com/$repo/releases/download/v1/patch.zip"
+    $file = Join-Path $testRoot 'route.zip'
+    $calls = [Collections.Generic.List[string]]::new()
+    function Receive-MobiusFile {
+        param($Uri, $OutFile)
+        $calls.Add($Uri)
+        [IO.File]::WriteAllText($OutFile, 'bad')
+        if ($Uri -eq $url) { throw 'direct timeout' }
+        if (!$corrupt) { [IO.File]::WriteAllText($OutFile, 'abc') }
+    }
+    $asset = @{ size = 3; digest = 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }
+    $preferred = ''
+    $corrupt = $false
+    Save-MobiusAsset $url $file $asset ([ref]$preferred)
+    Save-MobiusAsset $url $file $asset ([ref]$preferred)
+    $mirror = "https://gh-proxy.com/$url"
+    Assert-Test (($calls -join ',') -eq "$url,$mirror,$mirror") 'Failed to retry and reuse mirror'
+    $corrupt = $true
+    $failed = $false
+    try { Save-MobiusAsset $url $file $asset ([ref]$preferred) } catch { $failed = $true }
+    Assert-Test ($failed -and !(Test-Path $file)) 'Corrupt download accepted or left on disk'
+    Write-Host "All $($cases.Count) installer scenarios and mirror tests passed on PowerShell $($PSVersionTable.PSVersion)." -ForegroundColor Green
 } finally {
     $resolvedTestRoot = [IO.Path]::GetFullPath($testRoot)
     $tempParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'

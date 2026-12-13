@@ -108,7 +108,7 @@ document.addEventListener("DOMContentLoaded", () => {
     },
     win: {
       promptHtml: '<span class="prompt-host">PS</span> <span class="prompt-dir">C:\\Users\\Mobius</span><span class="prompt-char">&gt;</span>',
-      cmd: "irm https://raw.githubusercontent.com/2441630833/Mobius/main/scripts/install-win.ps1 | iex",
+      cmd: "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try{$m=irm https://raw.githubusercontent.com/2441630833/Mobius/main/scripts/install-win.ps1 -TimeoutSec 10 -ErrorAction Stop}catch{$m=irm https://mobiusai.si/install-win.ps1 -TimeoutSec 20 -ErrorAction Stop}; iex $m",
       showMacGuide: false
     },
     linux: {

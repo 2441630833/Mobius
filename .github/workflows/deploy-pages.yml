@@ -8,6 +8,7 @@ on:
       - 'index.html'
       - 'styles.css'
       - 'main.js'
+      - 'scripts/install-win.ps1'
       - 'assets/**'
       - 'fonts/**'
       - '.nojekyll'
@@ -34,7 +35,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: false
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /scripts/install-win.ps1
             index.html
             styles.css
             main.js
@@ -42,6 +45,9 @@ jobs:
             fonts
             .nojekyll
             CNAME
+
+      - name: Publish Windows installer script
+        run: cp scripts/install-win.ps1 install-win.ps1
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

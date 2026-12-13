@@ -2,7 +2,7 @@
 # Mobius IDE - Windows One-Line Fast Installer & Auto-Updater
 # Keep this file ASCII without a BOM for both irm | iex and saved PS 5.1 scripts.
 # Usage:
-#   irm https://raw.githubusercontent.com/2441630833/Mobius/main/scripts/install-win.ps1 | iex
+#   [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try{$m=irm https://raw.githubusercontent.com/2441630833/Mobius/main/scripts/install-win.ps1 -TimeoutSec 10 -ErrorAction Stop}catch{$m=irm https://mobiusai.si/install-win.ps1 -TimeoutSec 20 -ErrorAction Stop}; iex $m
 #
 # Flags / Options:
 #   $env:MOBIUS_FORCE = "1"     # Force re-download and reinstall even if already latest
@@ -103,6 +103,51 @@ function Get-FastFileSha256 {
         if ($stream) { $stream.Dispose() }
         $hasher.Dispose()
     }
+}
+
+function Receive-MobiusFile {
+    param([string]$Uri, [string]$OutFile)
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (Test-Path -LiteralPath $curl) {
+        & $curl -q --fail --location --proto '=https' --connect-timeout 12 --speed-limit 65536 --speed-time 25 --progress-bar --output $OutFile $Uri
+        if ($LASTEXITCODE -ne 0) { throw "curl failed ($LASTEXITCODE)" }
+    } else {
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 120
+    }
+}
+
+function Save-MobiusAsset {
+    param([string]$Url, [string]$Destination, $Asset, [ref]$Preferred)
+    $digest = [string]$Asset.digest
+    $verified = $digest -match '^sha256:[a-f0-9]{64}$'
+    $routes = @('')
+    if ($verified -and $Url.StartsWith("https://github.com/$Repo/releases/download/")) {
+        $mirror = 'https://gh-proxy.com/'
+        if ($Preferred.Value -eq $mirror) { $routes = @($mirror, '') }
+        else { $routes += $mirror }
+    }
+    foreach ($prefix in $routes) {
+        $uri = $prefix + $Url
+        Write-Host "Downloading via $(([uri]$uri).Host)..." -ForegroundColor DarkGray
+        try {
+            Receive-MobiusFile -Uri $uri -OutFile $Destination
+            if ($verified) {
+                if ($Asset.size -and (Get-Item -LiteralPath $Destination).Length -ne [long]$Asset.size) {
+                    throw 'Incomplete release asset'
+                }
+                if ((Get-FastFileSha256 $Destination) -ne $digest.Substring(7)) {
+                    throw 'Release SHA-256 mismatch'
+                }
+            }
+            $Preferred.Value = $prefix
+            return
+        } catch {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            Write-Warning "$(([uri]$uri).Host) failed: $($_.Exception.Message)"
+        }
+    }
+    throw "All eligible download routes failed for $Url"
 }
 
 function Parse-MobiusVersion {
@@ -537,11 +582,12 @@ $latestPublishDate = $null
 $patchAsset = $null
 $patchChain = $null
 $fullAsset = $null
+$preferredRoute = ''
 
 # First try: Query GitHub REST API (returns full release metadata and asset lists)
 try {
     $headers = @{ "User-Agent" = "Mobius-Installer-Windows" }
-    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases" -Headers $headers -UseBasicParsing
+    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases" -Headers $headers -UseBasicParsing -TimeoutSec 15
     foreach ($rel in @($releases)) {
         $asset = $rel.assets | Where-Object { $_.name -like "Mobius-Setup-*-win32-$arch.exe" -or $_.name -like "MobiusSetup.exe" } | Select-Object -First 1
         if ($asset) {
@@ -574,6 +620,18 @@ if (-not $latestTag -or -not $downloadUrl) {
         $latestTag = $redirectTag
         $latestReleaseName = $redirectTag
         $downloadUrl = "https://github.com/$Repo/releases/download/$latestTag/MobiusSetup.exe"
+        # GitHub's release HTML also publishes checksums when the API is rate limited.
+        $fallbackAssets = @{}
+        try {
+            $page = Invoke-WebRequest -Uri "https://github.com/$Repo/releases/expanded_assets/$latestTag" -UseBasicParsing -TimeoutSec 12
+            foreach ($entry in [regex]::Matches($page.Content, 'id="clipboard-button-(sha256:[a-f0-9]{64})"[^>]*aria-label="Copy to clipboard digest for ([a-zA-Z0-9._-]+)"')) {
+                $name = $entry.Groups[2].Value
+                $fallbackAssets[$name] = [pscustomobject]@{ digest = $entry.Groups[1].Value }
+            }
+            $fullAsset = $fallbackAssets['MobiusSetup.exe']
+        } catch {
+            Write-Warning 'Release checksums unavailable. Using direct GitHub downloads only.'
+        }
         Write-Host "Resolved latest release via GitHub redirect: $latestTag" -ForegroundColor DarkGray
 
         # Check if direct 1-hop patch asset is reachable without API quota
@@ -581,19 +639,21 @@ if (-not $latestTag -or -not $downloadUrl) {
             $candPatchName = "Mobius-Patch-$installedTag-to-$latestTag-win32-$arch.zip"
             $candPatchUrl = "https://github.com/$Repo/releases/download/$latestTag/$candPatchName"
             try {
-                $pReq = [System.Net.HttpWebRequest]::Create($candPatchUrl)
-                $pReq.Method = "HEAD"
-                $pReq.UserAgent = "Mobius-Installer-Windows"
-                $pReq.Timeout = 5000
-                $pResp = $pReq.GetResponse()
-                $pResp.Close()
+                if (!$fallbackAssets[$candPatchName]) {
+                    $pReq = [System.Net.HttpWebRequest]::Create($candPatchUrl)
+                    $pReq.Method = "HEAD"
+                    $pReq.UserAgent = "Mobius-Installer-Windows"
+                    $pReq.Timeout = 5000
+                    $pResp = $pReq.GetResponse()
+                    $pResp.Close()
+                }
                 $patchChain = @([pscustomobject]@{
                     FromTag     = $installedTag
                     ToTag       = $latestTag
                     FromTagNorm = $installedTag
                     ToTagNorm   = $latestTag
                     Name        = $candPatchName
-                    Asset       = $null
+                    Asset       = $fallbackAssets[$candPatchName]
                     Release     = $null
                     Size        = 0
                     Url         = $candPatchUrl
@@ -683,7 +743,7 @@ if (-not $needsUpdate) {
         Write-Host "`n[Current Version Retained] Mobius is at $installedTag (remote is $latestTag)." -ForegroundColor Yellow
         Write-Host "  - Install path: $installedPath" -ForegroundColor DarkGray
         Write-Host "  - To force reinstallation, run:" -ForegroundColor DarkGray
-        Write-Host "    `$env:MOBIUS_FORCE=1; irm https://raw.githubusercontent.com/$Repo/main/scripts/install-win.ps1 | iex`n" -ForegroundColor Yellow
+        Write-Host "    `$env:MOBIUS_FORCE=1; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try{`$m=irm https://raw.githubusercontent.com/2441630833/Mobius/main/scripts/install-win.ps1 -TimeoutSec 10 -ErrorAction Stop}catch{`$m=irm https://mobiusai.si/install-win.ps1 -TimeoutSec 20 -ErrorAction Stop}; iex `$m`n" -ForegroundColor Yellow
         Complete-MobiusInstall -Title 'Mobius is up to date' -Message "Installed: $installedTag. Remote: $latestTag. Downgrade prevented." -InstallPath $installedPath
         return
     }
@@ -691,7 +751,7 @@ if (-not $needsUpdate) {
     Write-Host "`n[Up to Date] Mobius is already current ($latestTag)." -ForegroundColor Green
     Write-Host "  - Install path: $installedPath" -ForegroundColor DarkGray
     Write-Host "  - To force reinstallation or repair, run:" -ForegroundColor DarkGray
-    Write-Host "    `$env:MOBIUS_FORCE=1; irm https://raw.githubusercontent.com/$Repo/main/scripts/install-win.ps1 | iex`n" -ForegroundColor Yellow
+        Write-Host "    `$env:MOBIUS_FORCE=1; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try{`$m=irm https://raw.githubusercontent.com/2441630833/Mobius/main/scripts/install-win.ps1 -TimeoutSec 10 -ErrorAction Stop}catch{`$m=irm https://mobiusai.si/install-win.ps1 -TimeoutSec 20 -ErrorAction Stop}; iex `$m`n" -ForegroundColor Yellow
     Write-Host "Launch Mobius: run 'mobius' or open it from the Start Menu." -ForegroundColor Cyan
     Complete-MobiusInstall -Title 'Mobius is up to date' -Message "Current release: $latestTag. No update needed." -InstallPath $installedPath
     return
@@ -770,7 +830,7 @@ if ($isInstalled -and (-not $Force) -and $patchChain -and ($patchChain.Count -gt
 
             $tempPatch = Join-Path $env:TEMP ("MobiusPatch-{0}.zip" -f [guid]::NewGuid())
             try {
-                Invoke-WebRequest -Uri $hop.Url -OutFile $tempPatch -UseBasicParsing
+                Save-MobiusAsset $hop.Url $tempPatch $hop.Asset ([ref]$preferredRoute)
 
                 $stepSuccess = Apply-MobiusPatch `
                     -InstallDir $targetDir `
@@ -836,7 +896,7 @@ if (-not $usedIncremental) {
     $tempInstaller = Join-Path $env:TEMP ("MobiusSetup-{0}.exe" -f [guid]::NewGuid())
     try {
         Write-Host "Downloading Mobius installer ($latestTag)..." -ForegroundColor Cyan
-        Invoke-WebRequest -Uri $downloadUrl -OutFile $tempInstaller -UseBasicParsing
+        Save-MobiusAsset $downloadUrl $tempInstaller $fullAsset ([ref]$preferredRoute)
 
         Write-Host "Running Mobius Setup (silent installation, please wait)..." -ForegroundColor Cyan
         # Suppress Inno's own launch; only start the app after a verified success.
