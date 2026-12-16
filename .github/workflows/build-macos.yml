@@ -31,7 +31,7 @@ jobs:
       github.event_name == 'push' ||
       inputs.arch == 'all' ||
       inputs.arch == 'arm64'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 90
     permissions:
       contents: write
