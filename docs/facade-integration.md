@@ -46,6 +46,9 @@ npm run facade:test
 
 # 5. Start Mobius (auto-sets FACADE_HOME and syncs facade.json)
 npm start
+
+# Optional: hot-update an already-installed Windows Mobius client + staged tree
+npm run patch:facade
 ```
 
 ## Using `mobius-agent` Directly
