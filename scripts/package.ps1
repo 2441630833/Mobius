@@ -212,6 +212,14 @@ Invoke-Step "Stage Super Agent background runtime" {
     & node "$Root\scripts\stage-superagent.mjs" (Join-Path $Root "VSCode-win32-$Arch") $Arch
     if ($LASTEXITCODE -ne 0) { throw "Super Agent payload staging failed" }
 }
+if ($env:SKIP_FACADE_STAGE -ne "1") {
+    Invoke-Step "Stage Facade Agent Panel + mobius-agent CLI" {
+        & node "$Root\scripts\stage-facade.mjs" (Join-Path $Root "VSCode-win32-$Arch") $Arch win32
+        if ($LASTEXITCODE -ne 0) { throw "Facade payload staging failed" }
+    }
+} else {
+    Write-Host "`n=== Facade payload (skipped: SKIP_FACADE_STAGE=1) ===" -ForegroundColor Yellow
+}
 
 Push-Location $VsCodeDir
 $env:NODE_OPTIONS = "--experimental-strip-types"
@@ -262,6 +270,9 @@ if ($env:SKIP_GODOT_STAGE -ne "1") {
 }
 if ($env:SKIP_ECC_STAGE -ne "1") {
     $includes += " + ECC (300+ skills & agent harness)"
+}
+if ($env:SKIP_FACADE_STAGE -ne "1") {
+    $includes += " + Facade Agent Panel (mobius-agent)"
 }
 Write-Host "Includes : $includes`n" -ForegroundColor Gray
 

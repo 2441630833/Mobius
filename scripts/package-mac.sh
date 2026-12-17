@@ -110,6 +110,9 @@ echo -e "Arch:        ${GREEN}$ARCH${NC} ($MAC_ARCH_LABEL)"
 # =========================================================================
 node "$ROOT/scripts/stage-ecc.mjs" "$APP_PATH/Contents"
 node "$ROOT/scripts/stage-superagent.mjs" "$APP_PATH/Contents" "$ARCH"
+if [ "${SKIP_FACADE_STAGE:-0}" != "1" ]; then
+    node "$ROOT/scripts/stage-facade.mjs" "$APP_PATH/Contents" "$ARCH" darwin
+fi
 
 # Step 1.5: Fix Permissions & Apply Ad-hoc Code Signature for macOS
 # =========================================================================
@@ -124,6 +127,7 @@ fi
 
 # Ensure all nested helper binaries are executable
 find "$APP_PATH" -type f -path "*/MacOS/*" -exec chmod +x {} + 2>/dev/null || true
+chmod +x "$APP_PATH/Contents/Resources/app/extensions/facade.facadecode/bin/"* 2>/dev/null || true
 
 # Ensure @vscode/policy-watcher has fallback shim so missing native binary does not crash startup
 POLICY_WATCHER_INDEX="$APP_PATH/Contents/Resources/app/node_modules/@vscode/policy-watcher/index.js"

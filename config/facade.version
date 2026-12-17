@@ -1,0 +1,53 @@
+{
+  "repository": "y5ez3g/facadecode",
+  "license": "MIT",
+  "extensionVersion": "0.1.7",
+  "frameworkVersion": "0.1.1",
+  "releaseTag": "extension/0.1.7",
+  "releaseBaseUrl": "https://github.com/y5ez3g/facadecode/releases/download/extension/0.1.7",
+  "openVsxBaseUrl": "https://open-vsx.org/api/facade",
+  "window": {
+    "id": "facade.facadecode-window",
+    "file": "facadecode-window-0.1.7.vsix",
+    "sha256": "65c102478d1bfc64051cb73e223b1fef3719c152ff7436c6f5b335103f3d7809",
+    "openVsxPath": "facadecode-window/0.1.7/file/facade.facadecode-window-0.1.7.vsix"
+  },
+  "targets": {
+    "win32-x64": {
+      "id": "facade.facadecode",
+      "file": "facadecode-win32-x64-0.1.7.vsix",
+      "sha256": "785da9b9c331d580d5e594d29ff3dab12a2386024ca1fab3ec53d3008b39bd85",
+      "openVsxPath": "facadecode/win32-x64/0.1.7/file/facade.facadecode-0.1.7@win32-x64.vsix"
+    },
+    "win32-arm64": {
+      "id": "facade.facadecode",
+      "file": "facadecode-win32-arm64-0.1.7.vsix",
+      "sha256": "96e791a588d94db5ebcbe66ce4dea37b2bf425af9ad0a6f5f0c04de71838c0bf",
+      "openVsxPath": "facadecode/win32-arm64/0.1.7/file/facade.facadecode-0.1.7@win32-arm64.vsix"
+    },
+    "darwin-x64": {
+      "id": "facade.facadecode",
+      "file": "facadecode-darwin-x64-0.1.7.vsix",
+      "sha256": "460b1c5257dee7b8e0f9e10e50641a326db2b4a7e9a535ff6ffd5bbac8fc5d19",
+      "openVsxPath": "facadecode/darwin-x64/0.1.7/file/facade.facadecode-0.1.7@darwin-x64.vsix"
+    },
+    "darwin-arm64": {
+      "id": "facade.facadecode",
+      "file": "facadecode-darwin-arm64-0.1.7.vsix",
+      "sha256": "e3c1d4d23951bb05ead760a4509d6f83cdee563abf40578653153e9110f19aad",
+      "openVsxPath": "facadecode/darwin-arm64/0.1.7/file/facade.facadecode-0.1.7@darwin-arm64.vsix"
+    },
+    "linux-x64": {
+      "id": "facade.facadecode",
+      "file": "facadecode-linux-x64-0.1.7.vsix",
+      "sha256": "d9e852fb35892eed5d052c02d73ff19b961b6898a51f4aad17fca1b36af41cdb",
+      "openVsxPath": "facadecode/linux-x64/0.1.7/file/facade.facadecode-0.1.7@linux-x64.vsix"
+    },
+    "linux-arm64": {
+      "id": "facade.facadecode",
+      "file": "facadecode-linux-arm64-0.1.7.vsix",
+      "sha256": "092b5bd125606068efa64bd36fb101dc5b1eb9328e04b52590a8fce5622ceea2",
+      "openVsxPath": "facadecode/linux-arm64/0.1.7/file/facade.facadecode-0.1.7@linux-arm64.vsix"
+    }
+  }
+}

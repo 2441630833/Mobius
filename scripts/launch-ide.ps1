@@ -47,6 +47,13 @@ $env:VSCODE_SKIP_NODE_VERSION_CHECK = "1"
 # Do not auto-pop Git Credential Manager (gitee.com / github.com) from fetch or agent terminals.
 $env:GIT_TERMINAL_PROMPT = "0"
 $env:GCM_INTERACTIVE = "never"
+# Isolate Mobius's Facade Framework state and register built-in mobius-agent CLIs (safe default yolo=false).
+if (-not $env:FACADE_HOME) {
+    $env:FACADE_HOME = Join-Path $HOME ".mobius\facade"
+}
+if (Test-Path (Join-Path $Root "scripts\facade\ensure-config.mjs")) {
+    try { & node (Join-Path $Root "scripts\facade\ensure-config.mjs") --quiet } catch {}
+}
 # Agent tool superset needs GitHub.copilot-chat languageModelTools (read_file, replace_string_in_file, …).
 # Keep skipping GitHub.copilot (inline completions) to avoid clashing with Continue autocomplete.
 # Set MOBIUS_SKIP_COPILOT=1 to skip both and force Continue-only tool fallback.

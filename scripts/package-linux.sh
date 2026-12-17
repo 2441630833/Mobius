@@ -90,6 +90,9 @@ ELECTRON_RUN_AS_NODE=1 "$CLIENT_DIR/$APP_NAME" "$SCRIPT_DIR/verify-linux-termina
 # =========================================================================
 node "$ROOT/scripts/stage-ecc.mjs" "$CLIENT_DIR"
 node "$ROOT/scripts/stage-superagent.mjs" "$CLIENT_DIR" "$ARCH"
+if [ "${SKIP_FACADE_STAGE:-0}" != "1" ]; then
+    node "$ROOT/scripts/stage-facade.mjs" "$CLIENT_DIR" "$ARCH" linux
+fi
 
 # Step 2: Build Debian .deb Package
 # =========================================================================

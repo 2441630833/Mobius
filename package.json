@@ -6,6 +6,12 @@
   "scripts": {
     "superagent": "node scripts/superagent/cli.mjs",
     "superagent:test": "node --test scripts/superagent/*.test.mjs",
+    "facade:setup": "node scripts/setup-facade.mjs",
+    "facade:config": "node scripts/facade/ensure-config.mjs",
+    "facade:mcp-self-test": "node scripts/facade-mcp-launcher.js --self-test",
+    "facade:test": "node --test scripts/mobius-agent/mobius-agent.test.mjs",
+    "mobius-agent": "node scripts/mobius-agent/cli.mjs",
+    "mobius-agent:doctor": "node scripts/mobius-agent/cli.mjs --doctor",
     "start": "powershell -ExecutionPolicy Bypass -File scripts/launch-ide.ps1",
     "dev": "powershell -ExecutionPolicy Bypass -File scripts/launch-ide.ps1",
     "build": "npm run build:vscode",

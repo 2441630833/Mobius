@@ -48,6 +48,10 @@ fi
 export VSCODE_SKIP_NODE_VERSION_CHECK="1"
 export GIT_TERMINAL_PROMPT="0"
 export GCM_INTERACTIVE="never"
+export FACADE_HOME="${FACADE_HOME:-$HOME/.mobius/facade}"
+if [ -f "$ROOT/scripts/facade/ensure-config.mjs" ] && command -v node >/dev/null 2>&1; then
+    node "$ROOT/scripts/facade/ensure-config.mjs" --quiet || true
+fi
 
 unset NODE_OPTIONS
 unset ELECTRON_RUN_AS_NODE

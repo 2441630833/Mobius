@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "facade": {
+      "command": "node",
+      "args": ["scripts/facade-mcp-launcher.js"],
+      "env": {
+        "NO_COLOR": "1"
+      }
+    }
+  }
+}

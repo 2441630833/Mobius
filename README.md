@@ -49,6 +49,7 @@ The end result: an IDE whose Agent grows more capable the longer you use it — 
 - **Skill system** — file-based Skills in `.agents/skills/`, hot-reloadable and shareable via git.
 - **Intent-driven Skill matching** — hybrid recall (embedding + lexical) suggests relevant Skills; automatic matches are references, not proof that their instructions were read or followed.
 - **ECC agent catalog** — bundled profiles include planning, architecture, code review, testing and language-specific specialists; see [ECC agents](#ecc-agent-catalog).
+- **Facade multi-agent panel & `mobius-agent` CLI** — integrates [Facade Code](https://github.com/y5ez3g/facadecode) (Agent Panel, editor-tab PTYs, 8-tool MCP Guest collaboration bus, SSH Agent Mesh) with a zero-dependency `mobius-agent` CLI that reuses Mobius's models, `.agents/skills/`, and ECC specialist roles; see [Facade integration](docs/facade-integration.md).
 - **Pluggable agent harness** — choose the Continue or DeepSeek harness through settings, a command, or the `/deepseek` prefix; see [Pluggable Agent Harness](#pluggable-agent-harness).
 - **Multi-agent tool superset** — both Continue and GitHub Copilot Chat tools are provided by default (`MOBIUS_SKIP_COPILOT=1` to toggle).
 - **RSI loop** — sandboxed self-improvement with training/acceptance data isolation, 5 quality gates, human approval, and one-step rollback. Live engine in the workbench (`continue.rsi.mode`: off/shadow/enforce) + [`rsi-test/`](rsi-test/README.md) reference loop (`npm run rsi:test`).
@@ -581,6 +582,7 @@ By submitting a contribution you agree to license it under the MIT License.
 - **VS Code** (fork base) — MIT
 - **Continue** — Apache 2.0
 - **ECC** (agent harness optimization submodule) — [MIT](ECC/LICENSE)
+- **Facade Code** (multi-agent collaboration framework & panel) — MIT (`y5ez3g/facadecode`)
 - **Hermes Agent** (reference submodule) — see its repository
 - **Ollama** (bundled runtime) — MIT
 

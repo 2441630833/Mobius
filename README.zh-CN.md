@@ -49,6 +49,7 @@ Mobius 在 [VS Code](https://github.com/microsoft/vscode) 分支的基础上，�
 - **Skill 系统**——基于文件的 Skill，位于 `.agents/skills/`，支持热加载、通过 git 分享。
 - **意图驱动的 Skill 匹配**——混合召回（embedding + 词法）推荐相关 Skill；自动匹配提供路径引用，并不代表指令已经被读取或遵循。
 - **ECC Agent 目录**——内置规划、架构、代码审查、测试及不同语言的专家配置，详见 [ECC Agent 目录](#ecc-agent-目录)。
+- **Facade 多 Agent 面板与 `mobius-agent` CLI**——集成 [Facade Code](https://github.com/y5ez3g/facadecode)（现代侧边栏 Agent 面板、编辑区 PTY 标签页、8 工具 MCP Guest 协作总线、SSH Agent Mesh），并提供零依赖 `mobius-agent` 自定义 CLI，自动复用 Mobius 模型配置、`.agents/skills/` 与 ECC 专家角色，详见 [Facade 集成文档](docs/facade-integration.md)。
 - **可插拔 Agent Harness**——可通过设置、命令或 `/deepseek` 前缀选择 Continue 或 DeepSeek，详见[可插拔 Agent Harness](#可插拔-agent-harness)。
 - **多 Agent 工具超集**——默认同时提供 Continue 与 GitHub Copilot Chat 工具（`MOBIUS_SKIP_COPILOT=1` 可切换）。
 - **路线图：RSI 闭环**——沙箱化自我改进，训练/验收数据隔离、5 项质量门禁、人工审批。
@@ -543,6 +544,7 @@ npm run rsi:rollback    # 回滚上一次晋升
 - **VS Code**（fork 基座）— MIT
 - **Continue** — Apache 2.0
 - **ECC**（Agent 框架性能优化子模块）— [MIT](ECC/LICENSE)
+- **Facade Code**（多 Agent 协作框架与 IDE 面板）— MIT（`y5ez3g/facadecode`）
 - **Hermes Agent**（参考子模块）— 见其仓库
 - **Ollama**（内置运行时）— MIT
 
