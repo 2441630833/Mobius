@@ -115,17 +115,106 @@ function Get-MobiusTempAssetPath {
     return (Join-Path $env:TEMP ("{0}-{1}{2}" -f $Prefix, [guid]::NewGuid(), $Extension))
 }
 
+function Select-MobiusFastestRoutes {
+    param(
+        [string]$Url,
+        [string[]]$Candidates,
+        [int]$TimeoutMs = 3000
+    )
+    if (-not $Candidates -or $Candidates.Count -le 1) {
+        return $Candidates
+    }
+    $probes = @()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($prefix in $Candidates) {
+        $probeUri = $prefix + $Url
+        $entry = [pscustomobject]@{
+            Prefix   = $prefix
+            Host     = ([uri]$probeUri).Host
+            Req      = $null
+            Async    = $null
+            Done     = $false
+            Ok       = $false
+            Ms       = [int]::MaxValue
+        }
+        try {
+            $req = [System.Net.HttpWebRequest]::Create($probeUri)
+            $req.Method = 'HEAD'
+            $req.AllowAutoRedirect = $false
+            $req.UserAgent = 'Mobius-Installer-Windows'
+            $req.Timeout = $TimeoutMs
+            $entry.Req = $req
+            $entry.Async = $req.BeginGetResponse($null, $null)
+        } catch {
+            $entry.Done = $true
+        }
+        $probes += $entry
+    }
+
+    try {
+        while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+            $allDone = $true
+            foreach ($p in $probes) {
+                if (-not $p.Done) {
+                    if ($p.Async -and $p.Async.IsCompleted) {
+                        $p.Done = $true
+                        try {
+                            $resp = [System.Net.HttpWebResponse]$p.Req.EndGetResponse($p.Async)
+                            $status = [int]$resp.StatusCode
+                            $resp.Close()
+                            if ($status -ge 200 -and $status -lt 400) {
+                                $p.Ok = $true
+                                $p.Ms = [int]$sw.ElapsedMilliseconds
+                            }
+                        } catch [System.Net.WebException] {
+                            if ($_.Response) {
+                                $status = [int]([System.Net.HttpWebResponse]$_.Response).StatusCode
+                                $_.Response.Close()
+                                if ($status -ge 200 -and $status -lt 400) {
+                                    $p.Ok = $true
+                                    $p.Ms = [int]$sw.ElapsedMilliseconds
+                                }
+                            }
+                        } catch {}
+                    } else {
+                        $allDone = $false
+                    }
+                }
+            }
+            if ($allDone) { break }
+            Start-Sleep -Milliseconds 40
+        }
+    } finally {
+        foreach ($p in $probes) {
+            if (-not $p.Done -and $p.Req) {
+                try { $p.Req.Abort() } catch {}
+            }
+        }
+    }
+
+    $fast = @($probes | Where-Object { $_.Ok } | Sort-Object -Property Ms)
+    $rest = @($probes | Where-Object { -not $_.Ok })
+    if ($fast.Count -gt 0) {
+        $summary = ($fast | ForEach-Object { "$($_.Host) ($($_.Ms)ms)" }) -join ', '
+        Write-Host "Route probe: $summary" -ForegroundColor DarkGray
+    }
+    return @($fast + $rest | ForEach-Object { $_.Prefix })
+}
+
 function Receive-MobiusFile {
     param(
         [string]$Uri,
         [string]$OutFile,
         [long]$ExpectedSize = 0,
-        [bool]$AllowResume = $true
+        [bool]$AllowResume = $true,
+        [int]$SpeedLimit = 1024,
+        [int]$SpeedTime = 60,
+        [int]$MaxStallAttempts = 3,
+        [int]$ConnectTimeout = 15
     )
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (Test-Path -LiteralPath $curl) {
         $maxTotalAttempts = 12
-        $maxStallAttempts = 3
         $attempt = 0
         $stallAttempts = 0
         $useRevokeBestEffort = $false
@@ -148,8 +237,8 @@ function Receive-MobiusFile {
 
             $curlArgs = @(
                 '-q', '--fail', '--location', '--proto', '=https',
-                '--connect-timeout', '15',
-                '--speed-limit', '1024', '--speed-time', '60',
+                '--connect-timeout', [string]$ConnectTimeout,
+                '--speed-limit', [string]$SpeedLimit, '--speed-time', [string]$SpeedTime,
                 '--progress-bar', '--output', $OutFile
             )
             if ($useRevokeBestEffort) {
@@ -193,7 +282,7 @@ function Receive-MobiusFile {
                 $stallAttempts++
             }
 
-            if ($attempt -ge $maxTotalAttempts -or $stallAttempts -ge $maxStallAttempts) {
+            if ($attempt -ge $maxTotalAttempts -or $stallAttempts -ge $MaxStallAttempts) {
                 throw "curl failed ($code)"
             }
             Start-Sleep -Seconds 2
@@ -211,20 +300,29 @@ function Save-MobiusAsset {
     $expectedSize = if ($Asset -and $Asset.size) { [long]$Asset.size } else { 0 }
     $routes = @('')
     if ($verified -and $Url.StartsWith("https://github.com/$Repo/releases/download/")) {
-        $candidates = @('', 'https://gh-proxy.com/', 'https://gh-proxy.org/')
+        $candidates = @('', 'https://ghfast.top/', 'https://gh-proxy.com/', 'https://gh-proxy.org/')
         if ($Preferred.Value -and ($candidates -contains $Preferred.Value)) {
             $routes = @($Preferred.Value) + @($candidates | Where-Object { $_ -ne $Preferred.Value })
+        } elseif (Get-Command Select-MobiusFastestRoutes -ErrorAction SilentlyContinue) {
+            $routes = @(Select-MobiusFastestRoutes -Url $Url -Candidates $candidates -TimeoutMs 3000)
         } else {
             $routes = $candidates
         }
     }
     $sawIntegrityError = $false
-    foreach ($prefix in $routes) {
+    for ($idx = 0; $idx -lt $routes.Count; $idx++) {
+        $prefix = $routes[$idx]
+        $hasFallback = ($idx -lt ($routes.Count - 1))
         $uri = $prefix + $Url
         Write-Host "Downloading via $(([uri]$uri).Host)..." -ForegroundColor DarkGray
         try {
             if ($verified) {
-                Receive-MobiusFile -Uri $uri -OutFile $Destination -ExpectedSize $expectedSize -AllowResume $true
+                if ($hasFallback) {
+                    # Switch to next mirror quickly if speed stays below 64 KB/s for 15s; partial bytes are resumed.
+                    Receive-MobiusFile -Uri $uri -OutFile $Destination -ExpectedSize $expectedSize -AllowResume $true -SpeedLimit 65536 -SpeedTime 15 -MaxStallAttempts 1 -ConnectTimeout 10
+                } else {
+                    Receive-MobiusFile -Uri $uri -OutFile $Destination -ExpectedSize $expectedSize -AllowResume $true -SpeedLimit 1024 -SpeedTime 60 -MaxStallAttempts 3 -ConnectTimeout 15
+                }
             } else {
                 Receive-MobiusFile -Uri $uri -OutFile $Destination -ExpectedSize $expectedSize -AllowResume $false
             }

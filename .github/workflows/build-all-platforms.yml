@@ -221,7 +221,7 @@ jobs:
             Compress-Archive -Path "$clientDir\*" -DestinationPath "dist\Mobius-${version}-win32-x64.zip" -Force
             $tag = "${{ github.ref_name }}"
             if (-not $tag -or $tag -notlike 'v*') { $tag = "v$version" }
-            powershell -ExecutionPolicy Bypass -Command "& './scripts/generate-delta.ps1' -CurrentDir '$clientDir' -OutputDir dist -CurrentTag '$tag' -Arch x64 -FetchRemotePrevious"
+            powershell -ExecutionPolicy Bypass -Command "& './scripts/generate-delta.ps1' -CurrentDir '$clientDir' -OutputDir dist -CurrentTag '$tag' -Arch x64 -FetchRemotePrevious -CumulativeBaseCount 4"
           }
 
       - name: Generate Checksums

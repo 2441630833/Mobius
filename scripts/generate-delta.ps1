@@ -15,7 +15,8 @@ param(
     [string]$PreviousDir = "",
     [string]$PreviousTag = "",
     [string]$Repo = "2441630833/Mobius",
-    [switch]$FetchRemotePrevious = $false
+    [switch]$FetchRemotePrevious = $false,
+    [int]$CumulativeBaseCount = 4
 )
 
 $ErrorActionPreference = "Stop"
@@ -151,62 +152,20 @@ $manifestGenericFile = Join-Path $OutputDir "Mobius-manifest-win32-${Arch}.json"
 
 Write-Host "Manifest written: $manifestNamedFile ($($currentManifest.totalFiles) files)" -ForegroundColor Green
 
-# 2. Determine Previous Manifest for Delta Generation
-$prevManifest = $null
-$prevSource = ""
-
-if ($PreviousManifest -and (Test-Path $PreviousManifest)) {
-    Write-Host "Loading previous manifest from file: $PreviousManifest" -ForegroundColor Cyan
-    $prevManifest = Get-Content $PreviousManifest -Raw | ConvertFrom-Json
-    $prevSource = "local-manifest"
-} elseif ($PreviousDir -and (Test-Path $PreviousDir)) {
-    Write-Host "Building previous manifest from directory: $PreviousDir" -ForegroundColor Cyan
-    $prevManifest = Build-DirectoryManifest -Directory $PreviousDir -Tag ($PreviousTag -or "previous") -Architecture $Arch -Version "previous"
-    $prevSource = "local-directory"
-} elseif ($FetchRemotePrevious -or ($PreviousTag -and -not $prevManifest)) {
-    Write-Host "Attempting to fetch previous manifest from GitHub ($Repo)..." -ForegroundColor Cyan
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    try {
-        $headers = @{ "User-Agent" = "Mobius-Delta-Generator" }
-        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases" -Headers $headers -UseBasicParsing
-        $targetRelease = $null
-        if ($PreviousTag) {
-            $targetRelease = $releases | Where-Object { $_.tag_name -eq $PreviousTag } | Select-Object -First 1
-        } else {
-            # Find newest previous release that HAS a manifest
-            foreach ($rel in $releases) {
-                if ($rel.tag_name -eq $CurrentTag) { continue }
-                $mAsset = $rel.assets | Where-Object { $_.name -like "Mobius-manifest-*-win32-${Arch}.json" -or $_.name -eq "Mobius-manifest-win32-${Arch}.json" } | Select-Object -First 1
-                if ($mAsset) {
-                    $targetRelease = $rel
-                    break
-                }
-            }
-        }
-
-        if ($targetRelease) {
-            $manifestAsset = $targetRelease.assets | Where-Object { $_.name -like "Mobius-manifest-*-win32-${Arch}.json" -or $_.name -eq "Mobius-manifest-win32-${Arch}.json" } | Select-Object -First 1
-            if ($manifestAsset) {
-                Write-Host "Found remote manifest in $($targetRelease.tag_name): $($manifestAsset.name)" -ForegroundColor Green
-                $rawJson = Invoke-RestMethod -Uri $manifestAsset.browser_download_url -Headers $headers -UseBasicParsing
-                if ($rawJson -is [string]) {
-                    $prevManifest = $rawJson | ConvertFrom-Json
-                } else {
-                    $prevManifest = $rawJson
-                }
-                $PreviousTag = $targetRelease.tag_name
-                $prevSource = "github-release"
-            }
-        }
-    } catch {
-        Write-Warning "Could not fetch remote manifest from GitHub: $($_.Exception.Message)"
-    }
-}
-
-# 3. If Previous Manifest Found, Generate Delta
-if ($prevManifest -and $prevManifest.files) {
-    $prevTag = if ($PreviousTag) { $PreviousTag } elseif ($prevManifest.tag) { $prevManifest.tag } else { "v-prev" }
-    Write-Host "`nComparing against previous version: $prevTag (source: $prevSource)" -ForegroundColor Cyan
+function New-MobiusDeltaPackage {
+    param(
+        $PrevManifest,
+        [string]$PrevTag,
+        [string]$PrevSource,
+        $CurrentManifest,
+        [string]$CurrentDir,
+        [string]$OutputDir,
+        [string]$CurrentTag,
+        [string]$Arch,
+        [string]$Version,
+        [bool]$WriteGenericZip = $true
+    )
+    Write-Host "`nComparing against previous version: $PrevTag (source: $PrevSource)" -ForegroundColor Cyan
 
     $addedFiles = @()
     $modifiedFiles = @()
@@ -214,11 +173,9 @@ if ($prevManifest -and $prevManifest.files) {
     $unchangedFiles = @()
     $patchFilesMap = [ordered]@{}
 
-    # Check files in current build
-    $currFiles = $currentManifest.files
-    $prevFiles = $prevManifest.files
+    $currFiles = $CurrentManifest.files
+    $prevFiles = $PrevManifest.files
 
-    # Normalize hashtable / psobject access
     $prevFileKeys = if ($prevFiles -is [System.Collections.IDictionary]) {
         [string[]]$prevFiles.Keys
     } else {
@@ -270,23 +227,22 @@ if ($prevManifest -and $prevManifest.files) {
         $patchTotalBytes += $patchFilesMap[$k].size
     }
 
-    Write-Host "Delta analysis:" -ForegroundColor Yellow
+    Write-Host "Delta analysis ($PrevTag -> $CurrentTag):" -ForegroundColor Yellow
     Write-Host "  Added     : $($addedFiles.Count)" -ForegroundColor Green
     Write-Host "  Modified  : $($modifiedFiles.Count)" -ForegroundColor Green
     Write-Host "  Deleted   : $($deletedFiles.Count)" -ForegroundColor Yellow
     Write-Host "  Unchanged : $($unchangedFiles.Count)" -ForegroundColor DarkGray
     Write-Host "  Patch Size (uncompressed): $([math]::Round($patchTotalBytes / 1MB, 2)) MB" -ForegroundColor Cyan
 
-    # Stage files for delta zip
     $stagingDir = Join-Path $OutputDir ("patch-stage-" + [guid]::NewGuid())
     try {
         New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 
         $patchManifest = [ordered]@{
             format       = 1
-            fromTag      = $prevTag
+            fromTag      = $PrevTag
             toTag        = $CurrentTag
-            version      = $version
+            version      = $Version
             arch         = $Arch
             createdAt    = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             added        = $addedFiles
@@ -309,29 +265,22 @@ if ($prevManifest -and $prevManifest.files) {
         }
 
         # Create tag-specific zip archive
-        $patchZipNamed = Join-Path $OutputDir "Mobius-Patch-${prevTag}-to-${CurrentTag}-win32-${Arch}.zip"
+        $patchZipNamed = Join-Path $OutputDir "Mobius-Patch-${PrevTag}-to-${CurrentTag}-win32-${Arch}.zip"
         if (Test-Path $patchZipNamed) { Remove-Item -LiteralPath $patchZipNamed -Force }
 
         Write-Host "Compressing tag-specific delta package ($patchZipNamed)..." -ForegroundColor Cyan
         [System.IO.Compression.ZipFile]::CreateFromDirectory($stagingDir, $patchZipNamed, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
-        # Create compatibility aliases for recent previous versions (v1.0.17, v1.0.18)
-        if ($prevTag -eq 'v1.0.19') {
-            $patchZip17 = Join-Path $OutputDir "Mobius-Patch-v1.0.17-to-${CurrentTag}-win32-${Arch}.zip"
-            $patchZip18 = Join-Path $OutputDir "Mobius-Patch-v1.0.18-to-${CurrentTag}-win32-${Arch}.zip"
-            Copy-Item -LiteralPath $patchZipNamed -Destination $patchZip17 -Force
-            Copy-Item -LiteralPath $patchZipNamed -Destination $patchZip18 -Force
+        if ($WriteGenericZip) {
+            $patchManifest.fromTag = "*"
+            $patchManifestJson = $patchManifest | ConvertTo-Json -Depth 5
+            [System.IO.File]::WriteAllText((Join-Path $stagingDir "patch-manifest.json"), $patchManifestJson, [System.Text.UTF8Encoding]::new($false))
+
+            $patchZipGeneric = Join-Path $OutputDir "Mobius-Patch-win32-${Arch}.zip"
+            if (Test-Path $patchZipGeneric) { Remove-Item -LiteralPath $patchZipGeneric -Force }
+            Write-Host "Compressing generic delta package ($patchZipGeneric)..." -ForegroundColor Cyan
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($stagingDir, $patchZipGeneric, [System.IO.Compression.CompressionLevel]::Optimal, $false)
         }
-
-        # Create generic zip with fromTag = "*" for universal compatibility
-        $patchManifest.fromTag = "*"
-        $patchManifestJson = $patchManifest | ConvertTo-Json -Depth 5
-        [System.IO.File]::WriteAllText((Join-Path $stagingDir "patch-manifest.json"), $patchManifestJson, [System.Text.UTF8Encoding]::new($false))
-
-        $patchZipGeneric = Join-Path $OutputDir "Mobius-Patch-win32-${Arch}.zip"
-        if (Test-Path $patchZipGeneric) { Remove-Item -LiteralPath $patchZipGeneric -Force }
-        Write-Host "Compressing generic delta package ($patchZipGeneric)..." -ForegroundColor Cyan
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($stagingDir, $patchZipGeneric, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
         $zipSize = (Get-Item $patchZipNamed).Length
         Write-Host "Delta package created successfully!" -ForegroundColor Green
@@ -341,6 +290,82 @@ if ($prevManifest -and $prevManifest.files) {
         if (Test-Path $stagingDir) {
             Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
         }
+    }
+}
+
+# 2. Determine Previous Manifest(s) for Delta Generation
+$prevTargets = @()
+
+if ($PreviousManifest -and (Test-Path $PreviousManifest)) {
+    Write-Host "Loading previous manifest from file: $PreviousManifest" -ForegroundColor Cyan
+    $m = Get-Content $PreviousManifest -Raw | ConvertFrom-Json
+    $t = if ($PreviousTag) { $PreviousTag } elseif ($m.tag) { $m.tag } else { "v-prev" }
+    $prevTargets += [pscustomobject]@{ Manifest = $m; Tag = $t; Source = "local-manifest" }
+} elseif ($PreviousDir -and (Test-Path $PreviousDir)) {
+    Write-Host "Building previous manifest from directory: $PreviousDir" -ForegroundColor Cyan
+    $t = if ($PreviousTag) { $PreviousTag } else { "previous" }
+    $m = Build-DirectoryManifest -Directory $PreviousDir -Tag $t -Architecture $Arch -Version "previous"
+    $prevTargets += [pscustomobject]@{ Manifest = $m; Tag = $t; Source = "local-directory" }
+} elseif ($FetchRemotePrevious -or $PreviousTag) {
+    $maxBases = if ($PreviousTag) { 1 } elseif ($CumulativeBaseCount -gt 0) { $CumulativeBaseCount } else { 1 }
+    Write-Host "Attempting to fetch up to $maxBases previous manifest(s) from GitHub ($Repo)..." -ForegroundColor Cyan
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    try {
+        $headers = @{ "User-Agent" = "Mobius-Delta-Generator" }
+        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases" -Headers $headers -UseBasicParsing
+        $candidateReleases = @()
+        if ($PreviousTag) {
+            $one = $releases | Where-Object { $_.tag_name -eq $PreviousTag } | Select-Object -First 1
+            if ($one) { $candidateReleases += $one }
+        } else {
+            foreach ($rel in @($releases)) {
+                if ($rel.tag_name -eq $CurrentTag) { continue }
+                $mAsset = $rel.assets | Where-Object { $_.name -like "Mobius-manifest-*-win32-${Arch}.json" -or $_.name -eq "Mobius-manifest-win32-${Arch}.json" } | Select-Object -First 1
+                if ($mAsset) {
+                    $candidateReleases += $rel
+                    if ($candidateReleases.Count -ge $maxBases) { break }
+                }
+            }
+        }
+
+        $seenTags = @{}
+        foreach ($targetRelease in $candidateReleases) {
+            if ($seenTags.ContainsKey($targetRelease.tag_name)) { continue }
+            $manifestAsset = $targetRelease.assets | Where-Object { $_.name -like "Mobius-manifest-*-win32-${Arch}.json" -or $_.name -eq "Mobius-manifest-win32-${Arch}.json" } | Select-Object -First 1
+            if (-not $manifestAsset) { continue }
+            try {
+                Write-Host "Found remote manifest in $($targetRelease.tag_name): $($manifestAsset.name)" -ForegroundColor Green
+                $rawJson = Invoke-RestMethod -Uri $manifestAsset.browser_download_url -Headers $headers -UseBasicParsing
+                $mObj = if ($rawJson -is [string]) { $rawJson | ConvertFrom-Json } else { $rawJson }
+                if ($mObj -and $mObj.files) {
+                    $seenTags[$targetRelease.tag_name] = $true
+                    $prevTargets += [pscustomobject]@{ Manifest = $mObj; Tag = $targetRelease.tag_name; Source = "github-release" }
+                }
+            } catch {
+                Write-Warning "Could not download manifest for $($targetRelease.tag_name): $($_.Exception.Message)"
+            }
+        }
+    } catch {
+        Write-Warning "Could not fetch remote releases from GitHub: $($_.Exception.Message)"
+    }
+}
+
+# 3. Generate direct cumulative delta patch(es)
+if ($prevTargets.Count -gt 0) {
+    for ($i = 0; $i -lt $prevTargets.Count; $i++) {
+        $target = $prevTargets[$i]
+        $isNewest = ($i -eq 0)
+        New-MobiusDeltaPackage `
+            -PrevManifest $target.Manifest `
+            -PrevTag $target.Tag `
+            -PrevSource $target.Source `
+            -CurrentManifest $currentManifest `
+            -CurrentDir $CurrentDir `
+            -OutputDir $OutputDir `
+            -CurrentTag $CurrentTag `
+            -Arch $Arch `
+            -Version $version `
+            -WriteGenericZip $isNewest
     }
 } else {
     Write-Host "No previous manifest or directory available. Only manifest was generated." -ForegroundColor DarkGray

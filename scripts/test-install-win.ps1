@@ -320,8 +320,9 @@ try {
     $corrupt = $false
     Save-MobiusAsset $url $file $asset ([ref]$preferred)
     Save-MobiusAsset $url $file $asset ([ref]$preferred)
-    $mirror1 = "https://gh-proxy.com/$url"
-    $mirror2 = "https://gh-proxy.org/$url"
+    $mirror1 = "https://ghfast.top/$url"
+    $mirror2 = "https://gh-proxy.com/$url"
+    $mirror3 = "https://gh-proxy.org/$url"
     Assert-Test (($calls -join ',') -eq "$url,$mirror1,$mirror1") 'Failed to retry and reuse mirror'
     $calls.Clear()
     $preferred = ''
@@ -335,10 +336,34 @@ try {
     Save-MobiusAsset $url $file $asset ([ref]$preferred)
     Save-MobiusAsset $url $file $asset ([ref]$preferred)
     Assert-Test (($calls -join ',') -eq "$url,$mirror1,$mirror2,$mirror2") 'Failed to fall back to secondary mirror and reuse it'
+    $calls.Clear()
+    $preferred = ''
+    function Receive-MobiusFile {
+        param($Uri, $OutFile)
+        $calls.Add($Uri)
+        [IO.File]::WriteAllText($OutFile, 'bad')
+        if ($Uri -eq $url -or $Uri -eq $mirror1 -or $Uri -eq $mirror2) { throw 'route failed' }
+        if (!$corrupt) { [IO.File]::WriteAllText($OutFile, 'abc') }
+    }
+    Save-MobiusAsset $url $file $asset ([ref]$preferred)
+    Save-MobiusAsset $url $file $asset ([ref]$preferred)
+    Assert-Test (($calls -join ',') -eq "$url,$mirror1,$mirror2,$mirror3,$mirror3") 'Failed to fall back to tertiary mirror and reuse it'
     $corrupt = $true
     $failed = $false
     try { Save-MobiusAsset $url $file $asset ([ref]$preferred) } catch { $failed = $true }
     Assert-Test ($failed -and !(Test-Path $file)) 'Corrupt download accepted or left on disk'
+
+    # Slow-speed failover parameters: tighter cutoff while fallbacks remain, forgiving on the last route.
+    $recordedSpeeds = [Collections.Generic.List[string]]::new()
+    $preferred = ''
+    function Receive-MobiusFile {
+        param($Uri, $OutFile, [long]$ExpectedSize = 0, [bool]$AllowResume = $true, [int]$SpeedLimit = 0, [int]$SpeedTime = 0)
+        $recordedSpeeds.Add("${SpeedLimit}/${SpeedTime}")
+        if ($Uri -ne $mirror3) { throw 'curl failed (28)' }
+        [IO.File]::WriteAllText($OutFile, 'abc')
+    }
+    Save-MobiusAsset $url $file $asset ([ref]$preferred)
+    Assert-Test (($recordedSpeeds -join ',') -eq '65536/15,65536/15,65536/15,1024/60') "Unexpected slow-failover thresholds: $($recordedSpeeds -join ',')"
 
     # Resume across routes: partial file written by failed route must remain for the next route.
     $resumeFile = Join-Path $testRoot 'resume.zip'
