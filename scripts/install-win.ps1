@@ -105,12 +105,99 @@ function Get-FastFileSha256 {
     }
 }
 
+function Get-MobiusTempAssetPath {
+    param([string]$Prefix, [string]$Extension, $Asset)
+    $digest = if ($Asset -and $Asset.digest) { [string]$Asset.digest } else { '' }
+    if ($digest -match '^sha256:([a-f0-9]{64})$') {
+        $shortHash = $Matches[1].Substring(0, 12)
+        return (Join-Path $env:TEMP ("{0}-{1}{2}" -f $Prefix, $shortHash, $Extension))
+    }
+    return (Join-Path $env:TEMP ("{0}-{1}{2}" -f $Prefix, [guid]::NewGuid(), $Extension))
+}
+
 function Receive-MobiusFile {
-    param([string]$Uri, [string]$OutFile)
+    param(
+        [string]$Uri,
+        [string]$OutFile,
+        [long]$ExpectedSize = 0,
+        [bool]$AllowResume = $true
+    )
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (Test-Path -LiteralPath $curl) {
-        & $curl -q --fail --location --proto '=https' --connect-timeout 15 --retry 2 --retry-delay 2 --speed-limit 1024 --speed-time 45 --progress-bar --output $OutFile $Uri
-        if ($LASTEXITCODE -ne 0) { throw "curl failed ($LASTEXITCODE)" }
+        $maxTotalAttempts = 12
+        $maxStallAttempts = 3
+        $attempt = 0
+        $stallAttempts = 0
+        $useRevokeBestEffort = $false
+        $didResetForRange = $false
+
+        while ($true) {
+            $attempt++
+            $beforeBytes = if (Test-Path -LiteralPath $OutFile) { (Get-Item -LiteralPath $OutFile).Length } else { 0 }
+            if ($ExpectedSize -gt 0 -and $beforeBytes -gt $ExpectedSize) {
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+                $beforeBytes = 0
+            }
+            if ($ExpectedSize -gt 0 -and $beforeBytes -eq $ExpectedSize) {
+                return
+            }
+            if (-not $AllowResume -and $beforeBytes -gt 0) {
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+                $beforeBytes = 0
+            }
+
+            $curlArgs = @(
+                '-q', '--fail', '--location', '--proto', '=https',
+                '--connect-timeout', '15',
+                '--speed-limit', '1024', '--speed-time', '60',
+                '--progress-bar', '--output', $OutFile
+            )
+            if ($useRevokeBestEffort) {
+                $curlArgs += '--ssl-revoke-best-effort'
+            }
+            if ($AllowResume -and $beforeBytes -gt 0) {
+                $curlArgs += @('--continue-at', '-')
+                Write-Host "Resuming download from $([math]::Round($beforeBytes / 1MB, 2)) MB..." -ForegroundColor DarkGray
+            }
+            $curlArgs += $Uri
+
+            & $curl @curlArgs
+            $code = $LASTEXITCODE
+            if ($code -eq 0) { return }
+
+            # Schannel revocation-offline (CRYPT_E_REVOCATION_OFFLINE / 0x80092013) -> retry once with best-effort revocation check
+            if ($code -eq 35 -and -not $useRevokeBestEffort) {
+                $useRevokeBestEffort = $true
+                Write-Host "TLS revocation check failed; retrying with --ssl-revoke-best-effort..." -ForegroundColor DarkGray
+                continue
+            }
+
+            # Server rejected byte range resume (exit 33) or HTTP 416 reported as exit 22 with --fail -> restart fresh once
+            if (($code -eq 33 -or ($code -eq 22 -and $beforeBytes -gt 0)) -and -not $didResetForRange) {
+                $didResetForRange = $true
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+                Write-Host "Server did not accept resume range; restarting download from 0%..." -ForegroundColor DarkGray
+                continue
+            }
+
+            $afterBytes = if (Test-Path -LiteralPath $OutFile) { (Get-Item -LiteralPath $OutFile).Length } else { 0 }
+            $retryableCodes = @(6, 7, 18, 28, 52, 55, 56)
+            if ($retryableCodes -notcontains $code) {
+                throw "curl failed ($code)"
+            }
+
+            if ($afterBytes -gt $beforeBytes) {
+                $stallAttempts = 0
+                Write-Host "Connection interrupted at $([math]::Round($afterBytes / 1MB, 2)) MB (curl $code); resuming..." -ForegroundColor DarkGray
+            } else {
+                $stallAttempts++
+            }
+
+            if ($attempt -ge $maxTotalAttempts -or $stallAttempts -ge $maxStallAttempts) {
+                throw "curl failed ($code)"
+            }
+            Start-Sleep -Seconds 2
+        }
     } else {
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec 120
@@ -121,6 +208,7 @@ function Save-MobiusAsset {
     param([string]$Url, [string]$Destination, $Asset, [ref]$Preferred)
     $digest = [string]$Asset.digest
     $verified = $digest -match '^sha256:[a-f0-9]{64}$'
+    $expectedSize = if ($Asset -and $Asset.size) { [long]$Asset.size } else { 0 }
     $routes = @('')
     if ($verified -and $Url.StartsWith("https://github.com/$Repo/releases/download/")) {
         $candidates = @('', 'https://gh-proxy.com/', 'https://gh-proxy.org/')
@@ -130,25 +218,39 @@ function Save-MobiusAsset {
             $routes = $candidates
         }
     }
+    $sawIntegrityError = $false
     foreach ($prefix in $routes) {
         $uri = $prefix + $Url
         Write-Host "Downloading via $(([uri]$uri).Host)..." -ForegroundColor DarkGray
         try {
-            Receive-MobiusFile -Uri $uri -OutFile $Destination
             if ($verified) {
-                if ($Asset.size -and (Get-Item -LiteralPath $Destination).Length -ne [long]$Asset.size) {
+                Receive-MobiusFile -Uri $uri -OutFile $Destination -ExpectedSize $expectedSize -AllowResume $true
+            } else {
+                Receive-MobiusFile -Uri $uri -OutFile $Destination -ExpectedSize $expectedSize -AllowResume $false
+            }
+            if ($verified) {
+                if ($expectedSize -gt 0 -and (Get-Item -LiteralPath $Destination).Length -ne $expectedSize) {
+                    $sawIntegrityError = $true
+                    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
                     throw 'Incomplete release asset'
                 }
                 if ((Get-FastFileSha256 $Destination) -ne $digest.Substring(7)) {
+                    $sawIntegrityError = $true
+                    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
                     throw 'Release SHA-256 mismatch'
                 }
             }
             $Preferred.Value = $prefix
             return
         } catch {
-            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            if (-not $verified) {
+                Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            }
             Write-Warning "$(([uri]$uri).Host) failed: $($_.Exception.Message)"
         }
+    }
+    if ($sawIntegrityError) {
+        Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
     }
     throw "All eligible download routes failed for $Url"
 }
@@ -831,9 +933,12 @@ if ($isInstalled -and (-not $Force) -and $patchChain -and ($patchChain.Count -gt
                 Write-Host "Downloading Mobius incremental update ($($hop.ToTag))..." -ForegroundColor Cyan
             }
 
-            $tempPatch = Join-Path $env:TEMP ("MobiusPatch-{0}.zip" -f [guid]::NewGuid())
+            $patchVerified = ($hop.Asset -and ([string]$hop.Asset.digest -match '^sha256:[a-f0-9]{64}$'))
+            $tempPatch = Get-MobiusTempAssetPath -Prefix 'MobiusPatch' -Extension '.zip' -Asset $hop.Asset
+            $patchDownloaded = $false
             try {
                 Save-MobiusAsset $hop.Url $tempPatch $hop.Asset ([ref]$preferredRoute)
+                $patchDownloaded = $true
 
                 $stepSuccess = Apply-MobiusPatch `
                     -InstallDir $targetDir `
@@ -846,7 +951,9 @@ if ($isInstalled -and (-not $Force) -and $patchChain -and ($patchChain.Count -gt
                     throw "Step $hopNumber ($($hop.FromTag) -> $($hop.ToTag)) failed to apply cleanly."
                 }
             } finally {
-                Remove-Item -LiteralPath $tempPatch -Force -ErrorAction SilentlyContinue
+                if ($patchDownloaded -or -not $patchVerified) {
+                    Remove-Item -LiteralPath $tempPatch -Force -ErrorAction SilentlyContinue
+                }
             }
         }
 
@@ -896,10 +1003,13 @@ if ($isInstalled -and (-not $Force) -and $patchChain -and ($patchChain.Count -gt
 }
 
 if (-not $usedIncremental) {
-    $tempInstaller = Join-Path $env:TEMP ("MobiusSetup-{0}.exe" -f [guid]::NewGuid())
+    $fullVerified = ($fullAsset -and ([string]$fullAsset.digest -match '^sha256:[a-f0-9]{64}$'))
+    $tempInstaller = Get-MobiusTempAssetPath -Prefix 'MobiusSetup' -Extension '.exe' -Asset $fullAsset
+    $installerDownloaded = $false
     try {
         Write-Host "Downloading Mobius installer ($latestTag)..." -ForegroundColor Cyan
         Save-MobiusAsset $downloadUrl $tempInstaller $fullAsset ([ref]$preferredRoute)
+        $installerDownloaded = $true
 
         Write-Host "Running Mobius Setup (silent installation, please wait)..." -ForegroundColor Cyan
         # Suppress Inno's own launch; only start the app after a verified success.
@@ -923,7 +1033,9 @@ if (-not $usedIncremental) {
         $global:LASTEXITCODE = 1
         throw
     } finally {
-        Remove-Item -LiteralPath $tempInstaller -Force -ErrorAction SilentlyContinue
+        if ($installerDownloaded -or -not $fullVerified) {
+            Remove-Item -LiteralPath $tempInstaller -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

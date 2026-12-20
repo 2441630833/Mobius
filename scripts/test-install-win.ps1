@@ -302,7 +302,7 @@ try {
     $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
     foreach ($fn in $ast.FindAll({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -in @('Save-MobiusAsset', 'Get-FastFileSha256')
+        $node.Name -in @('Save-MobiusAsset', 'Get-FastFileSha256', 'Get-MobiusTempAssetPath')
     }, $false)) { . ([scriptblock]::Create($fn.Extent.Text)) }
     $repo = '2441630833/Mobius'
     $url = "https://github.com/$repo/releases/download/v1/patch.zip"
@@ -339,6 +339,32 @@ try {
     $failed = $false
     try { Save-MobiusAsset $url $file $asset ([ref]$preferred) } catch { $failed = $true }
     Assert-Test ($failed -and !(Test-Path $file)) 'Corrupt download accepted or left on disk'
+
+    # Resume across routes: partial file written by failed route must remain for the next route.
+    $resumeFile = Join-Path $testRoot 'resume.zip'
+    if (Test-Path $resumeFile) { Remove-Item $resumeFile -Force }
+    $preferred = ''
+    function Receive-MobiusFile {
+        param($Uri, $OutFile, [long]$ExpectedSize = 0, [bool]$AllowResume = $true)
+        if ($Uri -eq $url) {
+            [IO.File]::WriteAllText($OutFile, 'a')
+            throw 'curl failed (56)'
+        }
+        $existing = if (Test-Path -LiteralPath $OutFile) { [IO.File]::ReadAllText($OutFile) } else { '' }
+        Assert-Test ($AllowResume -and $existing -eq 'a' -and $ExpectedSize -eq 3) 'Partial download was not preserved across route fallback'
+        [IO.File]::WriteAllText($OutFile, $existing + 'bc')
+    }
+    Save-MobiusAsset $url $resumeFile $asset ([ref]$preferred)
+    Assert-Test ([IO.File]::ReadAllText($resumeFile) -eq 'abc') 'Resumed download did not assemble expected content'
+
+    # Deterministic temp path when digest is present so re-runs can resume partial downloads.
+    $p1 = Get-MobiusTempAssetPath -Prefix 'MobiusSetup' -Extension '.exe' -Asset $asset
+    $p2 = Get-MobiusTempAssetPath -Prefix 'MobiusSetup' -Extension '.exe' -Asset $asset
+    Assert-Test ($p1 -eq $p2 -and $p1 -like '*MobiusSetup-ba7816bf8f01.exe') 'Verified asset temp path is not deterministic'
+    $u1 = Get-MobiusTempAssetPath -Prefix 'MobiusSetup' -Extension '.exe' -Asset $null
+    $u2 = Get-MobiusTempAssetPath -Prefix 'MobiusSetup' -Extension '.exe' -Asset $null
+    Assert-Test ($u1 -ne $u2) 'Unverified asset temp path should be unique'
+
     Write-Host "All $($cases.Count) installer scenarios and mirror tests passed on PowerShell $($PSVersionTable.PSVersion)." -ForegroundColor Green
 } finally {
     $resolvedTestRoot = [IO.Path]::GetFullPath($testRoot)
