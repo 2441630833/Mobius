@@ -320,8 +320,21 @@ try {
     $corrupt = $false
     Save-MobiusAsset $url $file $asset ([ref]$preferred)
     Save-MobiusAsset $url $file $asset ([ref]$preferred)
-    $mirror = "https://gh-proxy.com/$url"
-    Assert-Test (($calls -join ',') -eq "$url,$mirror,$mirror") 'Failed to retry and reuse mirror'
+    $mirror1 = "https://gh-proxy.com/$url"
+    $mirror2 = "https://gh-proxy.org/$url"
+    Assert-Test (($calls -join ',') -eq "$url,$mirror1,$mirror1") 'Failed to retry and reuse mirror'
+    $calls.Clear()
+    $preferred = ''
+    function Receive-MobiusFile {
+        param($Uri, $OutFile)
+        $calls.Add($Uri)
+        [IO.File]::WriteAllText($OutFile, 'bad')
+        if ($Uri -eq $url -or $Uri -eq $mirror1) { throw 'route failed' }
+        if (!$corrupt) { [IO.File]::WriteAllText($OutFile, 'abc') }
+    }
+    Save-MobiusAsset $url $file $asset ([ref]$preferred)
+    Save-MobiusAsset $url $file $asset ([ref]$preferred)
+    Assert-Test (($calls -join ',') -eq "$url,$mirror1,$mirror2,$mirror2") 'Failed to fall back to secondary mirror and reuse it'
     $corrupt = $true
     $failed = $false
     try { Save-MobiusAsset $url $file $asset ([ref]$preferred) } catch { $failed = $true }

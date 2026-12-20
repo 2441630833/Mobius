@@ -109,7 +109,7 @@ function Receive-MobiusFile {
     param([string]$Uri, [string]$OutFile)
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (Test-Path -LiteralPath $curl) {
-        & $curl -q --fail --location --proto '=https' --connect-timeout 12 --speed-limit 65536 --speed-time 25 --progress-bar --output $OutFile $Uri
+        & $curl -q --fail --location --proto '=https' --connect-timeout 15 --retry 2 --retry-delay 2 --speed-limit 1024 --speed-time 45 --progress-bar --output $OutFile $Uri
         if ($LASTEXITCODE -ne 0) { throw "curl failed ($LASTEXITCODE)" }
     } else {
         $ProgressPreference = 'SilentlyContinue'
@@ -123,9 +123,12 @@ function Save-MobiusAsset {
     $verified = $digest -match '^sha256:[a-f0-9]{64}$'
     $routes = @('')
     if ($verified -and $Url.StartsWith("https://github.com/$Repo/releases/download/")) {
-        $mirror = 'https://gh-proxy.com/'
-        if ($Preferred.Value -eq $mirror) { $routes = @($mirror, '') }
-        else { $routes += $mirror }
+        $candidates = @('', 'https://gh-proxy.com/', 'https://gh-proxy.org/')
+        if ($Preferred.Value -and ($candidates -contains $Preferred.Value)) {
+            $routes = @($Preferred.Value) + @($candidates | Where-Object { $_ -ne $Preferred.Value })
+        } else {
+            $routes = $candidates
+        }
     }
     foreach ($prefix in $routes) {
         $uri = $prefix + $Url
