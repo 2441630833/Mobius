@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # Behavioral & Integration Tests for Mobius Incremental Update (Delta)
 # Tests generate-delta.ps1, apply-delta.ps1, manifest generation, and rollback
 # =============================================================================
@@ -41,24 +41,26 @@ try {
     Set-Content -LiteralPath (Join-Path $v1Dir 'unins000.dat') -Value 'Inno setup uninstaller data'
     Set-Content -LiteralPath (Join-Path $v1Dir '.mobius-installed-tag') -Value 'v1.0.0'
 
-    $null = New-Item -ItemType Directory -Path (Join-Path $v1Dir 'resources\app\out'), (Join-Path $v1Dir 'resources\app\models')
+    $null = New-Item -ItemType Directory -Path (Join-Path $v1Dir 'resources\app\out\vs\workbench'), (Join-Path $v1Dir 'resources\app\out\vs\sessions'), (Join-Path $v1Dir 'resources\app\models'), (Join-Path $v1Dir 'resources\app\out\中国电信') -Force
     Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\package.json') -Value '{"name":"mobius","version":"1.0.0"}'
+    Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\product.json') -Value '{"nameShort":"Mobius","version":"1.0.0"}'
     Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\out\main.js') -Value 'console.log("Mobius v1 main");'
+    Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\out\vs\workbench\workbench.desktop.main.js') -Value 'wb v1'
+    Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\out\vs\sessions\sessions.desktop.main.js') -Value 'sess v1'
     Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\out\deprecated.js') -Value 'console.log("old feature");'
+    Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\out\中国电信\logo.txt') -Value 'cjk v1'
     Set-Content -LiteralPath (Join-Path $v1Dir 'resources\app\models\huge-weights.bin') -Value ('0' * 100000)
 
     # Create dummy build v2
-    # 1. Mobius.exe (same)
-    # 2. resources/app/package.json (modified: version 1.0.1)
-    # 3. resources/app/out/main.js (modified)
-    # 4. resources/app/out/new-feature.js (added!)
-    # 5. resources/app/out/deprecated.js (omitted -> deleted!)
-    # 6. resources/app/models/huge-weights.bin (same)
     Set-Content -LiteralPath (Join-Path $v2Dir 'Mobius.exe') -Value 'Mobius binary v1'
-    $null = New-Item -ItemType Directory -Path (Join-Path $v2Dir 'resources\app\out'), (Join-Path $v2Dir 'resources\app\models')
+    $null = New-Item -ItemType Directory -Path (Join-Path $v2Dir 'resources\app\out\vs\workbench'), (Join-Path $v2Dir 'resources\app\out\vs\sessions'), (Join-Path $v2Dir 'resources\app\models'), (Join-Path $v2Dir 'resources\app\out\中国电信') -Force
     Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\package.json') -Value '{"name":"mobius","version":"1.0.1"}'
+    Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\product.json') -Value '{"nameShort":"Mobius","version":"1.0.1"}'
     Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\out\main.js') -Value 'console.log("Mobius v2 main with speedups");'
+    Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\out\vs\workbench\workbench.desktop.main.js') -Value 'wb v2'
+    Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\out\vs\sessions\sessions.desktop.main.js') -Value 'sess v2'
     Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\out\new-feature.js') -Value 'console.log("brand new feature in v2");'
+    Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\out\中国电信\logo.txt') -Value 'cjk v2'
     Set-Content -LiteralPath (Join-Path $v2Dir 'resources\app\models\huge-weights.bin') -Value ('0' * 100000)
 
     # TEST 1: Generate Delta

@@ -332,11 +332,23 @@ if command -v mobius >/dev/null 2>&1; then
     INSTALLED_VER=$(mobius --version 2>/dev/null | head -n 1 || true)
 fi
 
+INSTALLED_ROOT=""
 if [ -f "/opt/mobius/.mobius-installed-tag" ]; then
+    INSTALLED_ROOT="/opt/mobius"
     INSTALLED_TAG=$(cat "/opt/mobius/.mobius-installed-tag" 2>/dev/null | tr -d '[:space:]' || true)
 elif [ -f "/usr/share/mobius/.mobius-installed-tag" ]; then
+    INSTALLED_ROOT="/usr/share/mobius"
     INSTALLED_TAG=$(cat "/usr/share/mobius/.mobius-installed-tag" 2>/dev/null | tr -d '[:space:]' || true)
+elif [ -d "/usr/share/mobius" ]; then
+    INSTALLED_ROOT="/usr/share/mobius"
+elif [ -d "/opt/mobius" ]; then
+    INSTALLED_ROOT="/opt/mobius"
 fi
+
+valid_linux_install() {
+    local root="$1"
+    [ -n "$root" ] && [ -f "$root/resources/app/package.json" ] && [ -f "$root/resources/app/out/main.js" ]
+}
 
 if [ "$IS_INSTALLED" = true ]; then
     echo -e "${GREEN}✓${NC} Detected local installation: $(command -v mobius)"
@@ -438,6 +450,9 @@ NEEDS_UPDATE=false
 if [ "$IS_INSTALLED" = false ]; then
     NEEDS_UPDATE=true
 elif [ "$FORCE" = true ]; then
+    NEEDS_UPDATE=true
+elif ! valid_linux_install "$INSTALLED_ROOT"; then
+    echo -e "${YELLOW}!${NC} Local Mobius installation is missing core runtime files (resources/app/out/main.js); repairing..."
     NEEDS_UPDATE=true
 else
     if [ -n "$INSTALLED_TAG" ] && [ "$INSTALLED_TAG" = "$LATEST_TAG" ]; then
@@ -556,6 +571,10 @@ if [ "$IS_DEB" = true ]; then
             exit 1
             ;;
     esac
+    if ! valid_linux_install "/usr/share/mobius"; then
+        echo -e "${RED}[错误] 安装后缺少核心文件 /usr/share/mobius/resources/app/out/main.js，请重新运行本命令修复。${NC}"
+        exit 1
+    fi
     echo "$LATEST_TAG" | $SUDO tee "/usr/share/mobius/.mobius-installed-tag" >/dev/null 2>&1 || true
 else
     if [ "$NEEDS_RESTART" = true ] && [ "${TERM_PROGRAM:-}" != "vscode" ]; then
@@ -565,18 +584,32 @@ else
         NEEDS_RESTART=false
     fi
     INSTALL_DIR="/opt/mobius"
-    echo -e "${CYAN}→${NC} Extracting to ${INSTALL_DIR}..."
-    if [ "$EUID" -ne 0 ]; then
-        sudo mkdir -p "$INSTALL_DIR"
-        sudo tar -xzf "$DEST_FILE" -C "$INSTALL_DIR" --strip-components=1
-        sudo ln -sf "$INSTALL_DIR/bin/mobius" /usr/local/bin/mobius
-        echo "$LATEST_TAG" | sudo tee "$INSTALL_DIR/.mobius-installed-tag" >/dev/null 2>&1 || true
-    else
-        mkdir -p "$INSTALL_DIR"
-        tar -xzf "$DEST_FILE" -C "$INSTALL_DIR" --strip-components=1
-        ln -sf "$INSTALL_DIR/bin/mobius" /usr/local/bin/mobius
-        echo "$LATEST_TAG" | tee "$INSTALL_DIR/.mobius-installed-tag" >/dev/null 2>&1 || true
+    STAGE_EXTRACT_DIR="${INSTALL_DIR}.staging.$$"
+    BACKUP_DIR="${INSTALL_DIR}.backup.$$"
+    if [ "$EUID" -ne 0 ]; then SUDO="sudo"; else SUDO=""; fi
+    echo -e "${CYAN}→${NC} Extracting to staging directory before atomic swap into ${INSTALL_DIR}..."
+    $SUDO rm -rf "$STAGE_EXTRACT_DIR" "$BACKUP_DIR"
+    $SUDO mkdir -p "$STAGE_EXTRACT_DIR"
+    $SUDO tar -xzf "$DEST_FILE" -C "$STAGE_EXTRACT_DIR" --strip-components=1
+    if ! valid_linux_install "$STAGE_EXTRACT_DIR"; then
+        $SUDO rm -rf "$STAGE_EXTRACT_DIR"
+        echo -e "${RED}[错误] 解压后的安装包缺少核心文件 resources/app/out/main.js，已中止安装并保留原版本。${NC}"
+        exit 1
     fi
+    if [ -d "$INSTALL_DIR" ]; then
+        $SUDO mv "$INSTALL_DIR" "$BACKUP_DIR"
+    fi
+    if ! $SUDO mv "$STAGE_EXTRACT_DIR" "$INSTALL_DIR"; then
+        if [ -d "$BACKUP_DIR" ] && [ ! -e "$INSTALL_DIR" ]; then
+            $SUDO mv "$BACKUP_DIR" "$INSTALL_DIR" || true
+        fi
+        $SUDO rm -rf "$STAGE_EXTRACT_DIR"
+        echo -e "${RED}[错误] 切换新版本目录失败，已回滚原安装。${NC}"
+        exit 1
+    fi
+    $SUDO rm -rf "$BACKUP_DIR"
+    $SUDO ln -sf "$INSTALL_DIR/bin/mobius" /usr/local/bin/mobius
+    echo "$LATEST_TAG" | $SUDO tee "$INSTALL_DIR/.mobius-installed-tag" >/dev/null 2>&1 || true
 
     # Ensure desktop file exists for tarball
     if [ ! -f /usr/share/applications/mobius.desktop ]; then

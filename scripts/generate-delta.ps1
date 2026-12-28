@@ -118,7 +118,7 @@ $version = ""
 $pkgJsonPath = Join-Path $CurrentDir "resources\app\package.json"
 if (Test-Path $pkgJsonPath) {
     try {
-        $pj = Get-Content $pkgJsonPath -Raw | ConvertFrom-Json
+        $pj = [System.IO.File]::ReadAllText($pkgJsonPath, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
         $version = $pj.version
     } catch {}
 }
@@ -298,7 +298,7 @@ $prevTargets = @()
 
 if ($PreviousManifest -and (Test-Path $PreviousManifest)) {
     Write-Host "Loading previous manifest from file: $PreviousManifest" -ForegroundColor Cyan
-    $m = Get-Content $PreviousManifest -Raw | ConvertFrom-Json
+    $m = [System.IO.File]::ReadAllText((Resolve-Path $PreviousManifest).Path, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
     $t = if ($PreviousTag) { $PreviousTag } elseif ($m.tag) { $m.tag } else { "v-prev" }
     $prevTargets += [pscustomobject]@{ Manifest = $m; Tag = $t; Source = "local-manifest" }
 } elseif ($PreviousDir -and (Test-Path $PreviousDir)) {
@@ -335,8 +335,16 @@ if ($PreviousManifest -and (Test-Path $PreviousManifest)) {
             if (-not $manifestAsset) { continue }
             try {
                 Write-Host "Found remote manifest in $($targetRelease.tag_name): $($manifestAsset.name)" -ForegroundColor Green
-                $rawJson = Invoke-RestMethod -Uri $manifestAsset.browser_download_url -Headers $headers -UseBasicParsing
-                $mObj = if ($rawJson -is [string]) { $rawJson | ConvertFrom-Json } else { $rawJson }
+                # Download raw bytes and decode strictly as UTF-8 so Windows PowerShell 5.1 does not
+                # mis-decode application/octet-stream JSON as ISO-8859-1 and corrupt CJK filenames.
+                $tmpManifestFile = Join-Path ([System.IO.Path]::GetTempPath()) ("mobius-manifest-" + [guid]::NewGuid().ToString("N") + ".json")
+                try {
+                    Invoke-WebRequest -Uri $manifestAsset.browser_download_url -Headers $headers -OutFile $tmpManifestFile -UseBasicParsing
+                    $rawText = [System.IO.File]::ReadAllText($tmpManifestFile, [System.Text.UTF8Encoding]::new($false))
+                    $mObj = $rawText | ConvertFrom-Json
+                } finally {
+                    Remove-Item -LiteralPath $tmpManifestFile -Force -ErrorAction SilentlyContinue
+                }
                 if ($mObj -and $mObj.files) {
                     $seenTags[$targetRelease.tag_name] = $true
                     $prevTargets += [pscustomobject]@{ Manifest = $mObj; Tag = $targetRelease.tag_name; Source = "github-release" }

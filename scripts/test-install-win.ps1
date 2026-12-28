@@ -32,14 +32,27 @@ function Write-TestEvent {
     $line = @{ Kind = $Kind; Data = $Data } | ConvertTo-Json -Compress -Depth 8
     [IO.File]::AppendAllText($script:eventsPath, $line + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 }
-$existing = $Scenario -in @('UpdateDefault', 'CurrentDefault', 'ForceCurrent', 'CustomPath', 'FailInstaller', 'DeltaSuccess', 'DeltaCorrupt', 'DeltaChainSuccess', 'DeltaChainCorrupt')
-if ($existing) {
-    Set-Content -LiteralPath (Join-Path $script:targetDir 'Mobius.exe') -Value 'fixture'
-    $tag = if ($Scenario -in @('CurrentDefault', 'ForceCurrent')) { $script:fixtureTag } else { 'v1.0.0' }
-    Set-Content -LiteralPath (Join-Path $script:targetDir '.mobius-installed-tag') -Value $tag
+function Write-CoreAppFixtures {
+    param([string]$Dir, [switch]$OmitMainJs)
+    $null = New-Item -ItemType Directory -Path (Join-Path $Dir 'resources\app\out\vs\workbench'), (Join-Path $Dir 'resources\app\out\vs\sessions') -Force
+    Set-Content -LiteralPath (Join-Path $Dir 'Mobius.exe') -Value 'fixture'
+    Set-Content -LiteralPath (Join-Path $Dir 'resources\app\package.json') -Value '{"name":"mobius","version":"1.0.0"}'
+    Set-Content -LiteralPath (Join-Path $Dir 'resources\app\product.json') -Value '{"win32AppUserModelId":"Mobius.Test","version":"1.0.0"}'
+    if (-not $OmitMainJs) {
+        Set-Content -LiteralPath (Join-Path $Dir 'resources\app\out\main.js') -Value 'export {};'
+    }
+    Set-Content -LiteralPath (Join-Path $Dir 'resources\app\out\vs\workbench\workbench.desktop.main.js') -Value 'workbench'
+    Set-Content -LiteralPath (Join-Path $Dir 'resources\app\out\vs\sessions\sessions.desktop.main.js') -Value 'sessions'
 }
-$null = New-Item -ItemType Directory -Path (Join-Path $script:targetDir 'resources\app') -Force
-Set-Content -LiteralPath (Join-Path $script:targetDir 'resources\app\product.json') -Value '{"win32AppUserModelId":"Mobius.Test","version":"1.0.0"}'
+$existing = $Scenario -in @('UpdateDefault', 'CurrentDefault', 'ForceCurrent', 'CustomPath', 'FailInstaller', 'DeltaSuccess', 'DeltaCorrupt', 'DeltaChainSuccess', 'DeltaChainCorrupt', 'RepairMissingMainJs')
+if ($existing) {
+    Write-CoreAppFixtures -Dir $script:targetDir -OmitMainJs:($Scenario -eq 'RepairMissingMainJs')
+    $tag = if ($Scenario -in @('CurrentDefault', 'ForceCurrent', 'RepairMissingMainJs')) { $script:fixtureTag } else { 'v1.0.0' }
+    Set-Content -LiteralPath (Join-Path $script:targetDir '.mobius-installed-tag') -Value $tag
+} else {
+    $null = New-Item -ItemType Directory -Path (Join-Path $script:targetDir 'resources\app') -Force
+    Set-Content -LiteralPath (Join-Path $script:targetDir 'resources\app\product.json') -Value '{"win32AppUserModelId":"Mobius.Test","version":"1.0.0"}'
+}
 if ($Scenario -eq 'ForceCurrent') { $env:MOBIUS_FORCE = '1' }
 if ($Scenario -eq 'EnvKeepOpen') { $env:MOBIUS_AUTO_CLOSE = '0' }
 if ($Scenario -eq 'CheckOnly') { $env:MOBIUS_CHECK = '1' }
@@ -90,15 +103,20 @@ function Receive-MobiusFile {
             Set-Content -LiteralPath $OutFile -Value 'not a real zip'
         } else {
             $patchStage = Join-Path $Sandbox 'test-patch-stage'
-            $null = New-Item -ItemType Directory -Path (Join-Path $patchStage 'resources/app\out') -Force
+            $null = New-Item -ItemType Directory -Path (Join-Path $patchStage 'resources\app\out\中国电信') -Force
             $emptySha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+            $cjkRel = 'resources/app/out/中国电信/patched.js'
             $patchManifest = [ordered]@{
                 format = 1; fromTag = 'v1.0.0'; toTag = $script:fixtureTag; version = '9.8.7'; arch = 'x64'
-                added = @('resources/app/out/patched.js'); modified = @(); deleted = @()
-                files = [ordered]@{ 'resources/app/out/patched.js' = [ordered]@{ sha256 = $emptySha; size = 0 } }
+                added = @('resources/app/out/patched.js', $cjkRel); modified = @(); deleted = @()
+                files = [ordered]@{
+                    'resources/app/out/patched.js' = [ordered]@{ sha256 = $emptySha; size = 0 }
+                    $cjkRel = [ordered]@{ sha256 = $emptySha; size = 0 }
+                }
             } | ConvertTo-Json
-            Set-Content -LiteralPath (Join-Path $patchStage 'patch-manifest.json') -Value $patchManifest
-            [IO.File]::WriteAllBytes((Join-Path $patchStage 'resources/app\out\patched.js'), [byte[]]@())
+            [IO.File]::WriteAllText((Join-Path $patchStage 'patch-manifest.json'), $patchManifest, [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllBytes((Join-Path $patchStage 'resources\app\out\patched.js'), [byte[]]@())
+            [IO.File]::WriteAllBytes((Join-Path $patchStage 'resources\app\out\中国电信\patched.js'), [byte[]]@())
             try { Add-Type -AssemblyName System.IO.Compression.FileSystem } catch {}
             if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
             [System.IO.Compression.ZipFile]::CreateFromDirectory($patchStage, $OutFile)
@@ -166,7 +184,7 @@ function Start-Process {
         Write-TestEvent 'Install' @{ Arguments = $ArgumentList; WaitTree = [bool]$Wait }
         if ($Scenario -eq 'FailInstaller') { $exitCode = 5 }
         elseif ($Scenario -ne 'MissingExe') {
-            Set-Content -LiteralPath (Join-Path $script:targetDir 'Mobius.exe') -Value 'new fixture'
+            Write-CoreAppFixtures -Dir $script:targetDir
         }
     } elseif ($FilePath -eq (Join-Path $script:targetDir 'Mobius.exe')) {
         Write-TestEvent 'Launch' @{ NoAttach = $env:ELECTRON_NO_ATTACH_CONSOLE; WorkingDirectory = $WorkingDirectory }
@@ -208,7 +226,7 @@ try {
     $cases = @('FreshDefault', 'UpdateDefault', 'CurrentDefault', 'ForceCurrent',
         'CheckOnly', 'KeepOpen', 'EnvKeepOpen', 'FailInstaller', 'MissingExe',
         'DownloadFailure', 'ToastFailure', 'ToastTimeout', 'LaunchFailure', 'CustomPath', 'EscapedToast',
-        'DeltaSuccess', 'DeltaCorrupt', 'DeltaChainSuccess', 'DeltaChainCorrupt')
+        'DeltaSuccess', 'DeltaCorrupt', 'DeltaChainSuccess', 'DeltaChainCorrupt', 'RepairMissingMainJs')
     foreach ($case in $cases) {
         $sandbox = Join-Path $testRoot $case
         $null = New-Item -ItemType Directory -Path $sandbox
@@ -275,7 +293,7 @@ try {
             $expectedTag = if ($case -eq 'EscapedToast') { 'v9<&' } else { 'v9.8.7' }
             Assert-Test ($toasts[0].Data.Message.Contains($expectedTag)) "$case corrupted notification content"
             $expectedTitle = if ($case -eq 'CurrentDefault') { 'Mobius is up to date' }
-                elseif ($case -in @('UpdateDefault', 'ForceCurrent', 'CustomPath', 'DeltaSuccess', 'DeltaCorrupt', 'DeltaChainSuccess', 'DeltaChainCorrupt')) { 'Mobius updated successfully' }
+                elseif ($case -in @('UpdateDefault', 'ForceCurrent', 'CustomPath', 'DeltaSuccess', 'DeltaCorrupt', 'DeltaChainSuccess', 'DeltaChainCorrupt', 'RepairMissingMainJs')) { 'Mobius updated successfully' }
                 else { 'Mobius installed successfully' }
             Assert-Test ($toasts[0].Data.Title -eq $expectedTitle) "$case incorrect notification title"
         }
@@ -293,6 +311,10 @@ try {
             Assert-Test ((Get-Content -LiteralPath $marker -Raw).Trim() -eq 'v1.0.0') 'Failed update overwrote the old marker'
         } elseif ($case -ne 'CheckOnly') {
             Assert-Test ((Get-Content -LiteralPath $marker -Raw -Encoding UTF8).Trim() -eq $expectedTag) "$case incorrect installed marker"
+        }
+        if ($case -eq 'RepairMissingMainJs') {
+            Assert-Test ($installs.Count -eq 1) 'RepairMissingMainJs did not run full installer'
+            Assert-Test (Test-Path -LiteralPath (Join-Path $target 'resources\app\out\main.js')) 'RepairMissingMainJs did not restore out/main.js'
         }
         Assert-Test (@(Get-ChildItem -LiteralPath (Join-Path $sandbox 'Temp') -Filter 'MobiusSetup-*.exe').Count -eq 0) "$case left a downloaded installer"
         Write-Host "PASS $case" -ForegroundColor Green

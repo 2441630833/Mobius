@@ -24,7 +24,8 @@ valid_app() {
     local executable
     [ ! -L "$1" ] && [ "$(bundle_id "$1")" = "$APP_ID" ] || return 1
     executable=$(defaults read "$1/Contents/Info.plist" CFBundleExecutable 2>/dev/null) || return 1
-    [ -n "$executable" ] && [ -x "$1/Contents/MacOS/$executable" ]
+    [ -n "$executable" ] && [ -x "$1/Contents/MacOS/$executable" ] || return 1
+    [ -f "$1/Contents/Resources/app/package.json" ] && [ -f "$1/Contents/Resources/app/out/main.js" ]
 }
 
 refresh_registration() {

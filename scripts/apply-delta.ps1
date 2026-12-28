@@ -94,7 +94,7 @@ try {
         throw "Invalid patch package: missing patch-manifest.json"
     }
 
-    $patchManifest = Get-Content $patchManifestPath -Raw | ConvertFrom-Json
+    $patchManifest = [System.IO.File]::ReadAllText($patchManifestPath, [System.Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
     $toTag = $patchManifest.toTag
     $fromTag = $patchManifest.fromTag
 
@@ -216,37 +216,55 @@ try {
     # 5. Apply Updates (Atomic Copy)
     Write-Host "Applying updates to $InstallDir..." -ForegroundColor Cyan
 
-    # Copy files
+    # Copy files (with retry on transient AV/handle locks)
+    $appliedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($rel in $fileKeys) {
-        $stagedFilePath = Join-Path $stagingDir ($rel.Replace('/', '\'))
-        $destFile = Join-Path $InstallDir ($rel.Replace('/', '\'))
+        $normRel = $rel.Replace('/', '\').TrimStart('\')
+        $null = $appliedSet.Add($normRel)
+        $stagedFilePath = Join-Path $stagingDir $normRel
+        $destFile = Join-Path $InstallDir $normRel
         $destFileDir = Split-Path $destFile -Parent
-        if (-not (Test-Path $destFileDir)) {
+        if (-not (Test-Path -LiteralPath $destFileDir)) {
             New-Item -ItemType Directory -Path $destFileDir -Force | Out-Null
         }
-        Copy-Item -LiteralPath $stagedFilePath -Destination $destFile -Force
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+                Copy-Item -LiteralPath $stagedFilePath -Destination $destFile -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($attempt -ge 5) { throw }
+                Start-Sleep -Milliseconds (300 * $attempt)
+            }
+        }
         $appliedFiles += $rel
     }
 
-    # Delete removed files
+    # Delete removed files (skip any path that collides case-insensitively with an applied file on NTFS)
     if ($patchManifest.deleted) {
         foreach ($rel in $patchManifest.deleted) {
-            $destFile = Join-Path $InstallDir ($rel.Replace('/', '\'))
+            $normRel = $rel.Replace('/', '\').TrimStart('\')
+            if ($appliedSet.Contains($normRel)) {
+                continue
+            }
+            $destFile = Join-Path $InstallDir $normRel
             if (Test-Path -LiteralPath $destFile) {
                 Remove-Item -LiteralPath $destFile -Force -ErrorAction SilentlyContinue
             }
         }
     }
 
-    # Verify critical files exist
-    if (-not (Test-Path (Join-Path $InstallDir "Mobius.exe"))) {
-        throw "Post-patch verification failed: Mobius.exe is missing"
-    }
-
-    $productJson = Join-Path $InstallDir "resources\app\product.json"
-    $pkgJson = Join-Path $InstallDir "resources\app\package.json"
-    if ((-not (Test-Path $productJson)) -and (-not (Test-Path $pkgJson))) {
-        throw "Post-patch verification failed: Core application manifests missing"
+    # Verify critical runtime files exist
+    $requiredCore = @(
+        'Mobius.exe',
+        'resources\app\package.json',
+        'resources\app\product.json',
+        'resources\app\out\main.js',
+        'resources\app\out\vs\workbench\workbench.desktop.main.js',
+        'resources\app\out\vs\sessions\sessions.desktop.main.js'
+    )
+    $missingCore = @($requiredCore | Where-Object { -not (Test-Path -LiteralPath (Join-Path $InstallDir $_) -PathType Leaf) })
+    if ($missingCore.Count -gt 0) {
+        throw ("Post-patch verification failed: missing core file(s): " + ($missingCore -join ', '))
     }
 
     # Record updated tag

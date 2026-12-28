@@ -506,6 +506,59 @@ function Find-MobiusPatchChain {
     return $null
 }
 
+function Read-MobiusUtf8Json {
+    param([string]$FilePath)
+    $raw = [System.IO.File]::ReadAllText($FilePath, [System.Text.UTF8Encoding]::new($false))
+    return ($raw | ConvertFrom-Json)
+}
+
+function Get-MobiusMissingCoreFiles {
+    param([string]$InstallDir)
+    $required = @(
+        'Mobius.exe',
+        'resources\app\package.json',
+        'resources\app\product.json',
+        'resources\app\out\main.js',
+        'resources\app\out\vs\workbench\workbench.desktop.main.js',
+        'resources\app\out\vs\sessions\sessions.desktop.main.js'
+    )
+    $missing = @()
+    foreach ($rel in $required) {
+        $p = Join-Path $InstallDir $rel
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+            $missing += $rel
+        }
+    }
+    return $missing
+}
+
+function Test-MobiusInstallationIntegrity {
+    param([string]$InstallDir)
+    if (-not $InstallDir -or (-not (Test-Path -LiteralPath $InstallDir -PathType Container))) {
+        return $false
+    }
+    $missing = @(Get-MobiusMissingCoreFiles -InstallDir $InstallDir)
+    return ($missing.Count -eq 0)
+}
+
+function Copy-MobiusFileWithRetry {
+    param(
+        [string]$SourcePath,
+        [string]$DestinationPath,
+        [int]$MaxAttempts = 5,
+        [int]$DelayMs = 300
+    )
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force -ErrorAction Stop
+            return
+        } catch {
+            if ($attempt -ge $MaxAttempts) { throw }
+            Start-Sleep -Milliseconds ($DelayMs * $attempt)
+        }
+    }
+}
+
 function Apply-MobiusPatch {
     param(
         [string]$InstallDir,
@@ -535,7 +588,7 @@ function Apply-MobiusPatch {
             return $false
         }
 
-        $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+        $manifest = Read-MobiusUtf8Json -FilePath $manifestPath
         $tagAllowed = $false
         if (-not $manifest.fromTag -or -not $ExpectedFromTag) {
             $tagAllowed = $true
@@ -639,26 +692,34 @@ function Apply-MobiusPatch {
 
         # Apply updates
         Write-Host 'Applying differential updates...' -ForegroundColor Cyan
+        $appliedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($rel in $fileKeys) {
-            $stagedFile = Join-Path $stagingDir ($rel.Replace('/', '\'))
-            $destFile = Join-Path $InstallDir ($rel.Replace('/', '\'))
+            $normRel = $rel.Replace('/', '\').TrimStart('\')
+            $null = $appliedSet.Add($normRel)
+            $stagedFile = Join-Path $stagingDir $normRel
+            $destFile = Join-Path $InstallDir $normRel
             $destParent = Split-Path $destFile -Parent
-            if (-not (Test-Path $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
-            Copy-Item -LiteralPath $stagedFile -Destination $destFile -Force
+            if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
+            Copy-MobiusFileWithRetry -SourcePath $stagedFile -DestinationPath $destFile
         }
 
         if ($manifest.deleted) {
             foreach ($rel in $manifest.deleted) {
-                $destFile = Join-Path $InstallDir ($rel.Replace('/', '\'))
+                $normRel = $rel.Replace('/', '\').TrimStart('\')
+                # Guard against NTFS case-only renames where deleting the old casing would remove the new file.
+                if ($appliedSet.Contains($normRel)) {
+                    continue
+                }
+                $destFile = Join-Path $InstallDir $normRel
                 if (Test-Path -LiteralPath $destFile) {
                     Remove-Item -LiteralPath $destFile -Force -ErrorAction SilentlyContinue
                 }
             }
         }
 
-        $mobiusExe = Join-Path $InstallDir 'Mobius.exe'
-        if (-not (Test-Path $mobiusExe)) {
-            throw 'Post-patch verification failed: Mobius.exe missing'
+        $missingCore = @(Get-MobiusMissingCoreFiles -InstallDir $InstallDir)
+        if ($missingCore.Count -gt 0) {
+            throw ("Post-patch verification failed: missing core file(s): " + ($missingCore -join ', '))
         }
 
         # Update tag file
@@ -884,6 +945,7 @@ Write-Host "Download URL: $downloadUrl" -ForegroundColor DarkGray
 # 4. Compare Version & Determine Action
 $needsUpdate = $false
 $updateReason = ""
+$skipIncrementalForRepair = $false
 
 if (-not $isInstalled) {
     $needsUpdate = $true
@@ -928,6 +990,16 @@ if (-not $isInstalled) {
             $needsUpdate = $true
             $updateReason = "InitialTagSync"
         }
+    }
+}
+
+if ($isInstalled -and (-not $Force)) {
+    $missingBeforeUpdate = @(Get-MobiusMissingCoreFiles -InstallDir $installedPath)
+    if ($missingBeforeUpdate.Count -gt 0) {
+        $needsUpdate = $true
+        $skipIncrementalForRepair = $true
+        $updateReason = "RepairCorruptedInstall (missing: $($missingBeforeUpdate -join ', '))"
+        Write-Warning "Local Mobius installation is missing core file(s): $($missingBeforeUpdate -join ', '). Full installer will run to repair."
     }
 }
 
@@ -982,6 +1054,13 @@ if ($isInstalled) {
             $stillRunning | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 1
         }
+        # Also stop any child processes running out of the install directory that may lock app files.
+        $normInstallPrefix = $installedPath.TrimEnd('\') + '\'
+        try {
+            Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -and $_.Path.StartsWith($normInstallPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+            } | Stop-Process -Force -ErrorAction SilentlyContinue
+        } catch {}
     }
 }
 
@@ -990,7 +1069,7 @@ $targetDir = if ($installedPath) { $installedPath } else { Join-Path $env:LOCALA
 $mobiusExe = Join-Path $targetDir 'Mobius.exe'
 
 $usedIncremental = $false
-if ($isInstalled -and (-not $Force) -and $patchChain -and ($patchChain.Count -gt 0)) {
+if ($isInstalled -and (-not $Force) -and (-not $skipIncrementalForRepair) -and $patchChain -and ($patchChain.Count -gt 0)) {
     $chainHopCount = $patchChain.Count
     $totalPatchSize = 0
     foreach ($p in $patchChain) {
@@ -1123,8 +1202,9 @@ if (-not $usedIncremental) {
         } finally {
             $process.Dispose()
         }
-        if (-not (Test-Path -LiteralPath $mobiusExe -PathType Leaf)) {
-            throw "Installer exited but $mobiusExe was not found. Update was not recorded; retry installation."
+        $missingAfterInstall = @(Get-MobiusMissingCoreFiles -InstallDir $targetDir)
+        if ($missingAfterInstall.Count -gt 0) {
+            throw ("Installer exited but core file(s) are missing: " + ($missingAfterInstall -join ', ') + ". Update was not recorded; retry installation.")
         }
         Set-Content -LiteralPath (Join-Path $targetDir '.mobius-installed-tag') -Value $latestTag -Encoding UTF8 -Force
     } catch {
